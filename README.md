@@ -13,6 +13,7 @@ JAM, a.k.a. Just Another Microkernel, is a distributed operating fabric written 
 | `crates/foundation` | Shared types: addresses, causes, farewells, resource budgets, and the system call ABI. No `unsafe`; testable on the host. |
 | `crates/kernel` | The microkernel, with architecture-specific code in `architecture/aarch64` and board-specific code in `platform/`. |
 | `crates/runtime` | Actor runtime support. |
+| `crates/strand` | Lightweight strands inside one actor, and the stewards that supervise them. `no_std` plus `alloc`, no `unsafe`; testable on the host. See [decision 0002](documentation/decisions/0002-strands-and-two-level-supervision.md). |
 | `services/` | Userland actors: genesis, registry, observatory, distribution, and drivers. |
 | `tools/xtask` | Build and run automation. |
 | `documentation/` | Architecture notes and decision records. |

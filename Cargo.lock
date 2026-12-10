@@ -136,6 +136,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "strand"
+version = "0.1.0"
+dependencies = [
+ "foundation",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
