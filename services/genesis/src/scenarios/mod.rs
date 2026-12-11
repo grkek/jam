@@ -3,6 +3,7 @@
 mod clock;
 mod faults;
 mod flood;
+mod heap;
 mod lifecycle;
 mod pair;
 mod recovery;
@@ -45,5 +46,7 @@ pub fn run(assignment: &Assignment, record: &mut [u8]) {
         Scenario::CrashStackOverflow => faults::stack_overflow(),
         Scenario::CrashWriteCode => faults::write_code(),
         Scenario::TimeAndYield => clock::time_and_yield(),
+        Scenario::HeapGrowth => heap::heap_growth(),
+        Scenario::HeapBudget => heap::heap_budget(),
     }
 }

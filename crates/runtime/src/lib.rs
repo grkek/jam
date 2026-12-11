@@ -4,6 +4,7 @@
 
 pub mod allocator;
 pub mod execution;
+pub mod heap;
 pub mod inbox;
 pub mod panic_handler;
 pub mod system_call_wrappers;

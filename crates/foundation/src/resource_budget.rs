@@ -110,8 +110,24 @@ impl Capacity {
 pub struct Limit {
     /// Actor slots in use; never more than the table's storage.
     pub maximum_actors: usize,
-    /// Both the default and the ceiling an actor may lower but never raise.
+    /// What an actor gets by default. An actor may lower its own budget but never raise it.
     pub budget: ResourceBudget,
+    /// The most any one actor can ever hold: all of user memory, with the inbox ceilings
+    /// unchanged because inbox storage is sized when the kernel is built.
+    ///
+    /// The kernel gives this to the root actor and to nobody else by default. Budgets then
+    /// flow downward: a parent grants a child at most what the parent itself holds, so an
+    /// actor that was never given more than [`Self::budget`] cannot hand out more.
+    pub maximum_budget: ResourceBudget,
+}
+
+/// Why a requested budget cannot be granted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantError {
+    /// The request is larger than the budget of the actor that would grant it.
+    ExceedsParent,
+    /// The request is larger than any single actor can hold on this machine.
+    ExceedsMachine,
 }
 
 /// Errors when the machine cannot support a minimal actor population.
@@ -263,17 +279,53 @@ impl Limit {
         let inbox_message_budget = derive_inbox_message_budget(capacity)?;
         let population = derive_actor_population(capacity)?;
 
+        let budget = ResourceBudget {
+            memory_budget_in_pages: derive_memory_budget(population),
+            inbox_message_budget,
+            inbox_byte_budget: derive_inbox_byte_budget(inbox_message_budget, capacity),
+            staging_queue_message_budget: derive_staging_queue_message_budget(inbox_message_budget),
+        };
         Ok(Self {
             maximum_actors: population.maximum_actors,
-            budget: ResourceBudget {
-                memory_budget_in_pages: derive_memory_budget(population),
-                inbox_message_budget,
-                inbox_byte_budget: derive_inbox_byte_budget(inbox_message_budget, capacity),
-                staging_queue_message_budget: derive_staging_queue_message_budget(
-                    inbox_message_budget,
-                ),
+            budget,
+            maximum_budget: ResourceBudget {
+                // The default is already capped at all user frames, so this is never smaller.
+                memory_budget_in_pages: saturate_to_u32(population.user_frame_count)
+                    .max(budget.memory_budget_in_pages),
+                ..budget
             },
         })
+    }
+
+    /// Decides whether an actor may be created with `requested`.
+    ///
+    /// `parent` is the budget of the actor that asks for the child. A child never receives more
+    /// than its parent holds, so memory ceilings can only be handed down, never invented. An actor
+    /// the kernel creates itself has no parent and may receive up to [`Self::maximum_budget`].
+    ///
+    /// # Errors
+    /// Returns [`GrantError::ExceedsParent`] or [`GrantError::ExceedsMachine`].
+    pub const fn check_grant(
+        &self,
+        parent: Option<ResourceBudget>,
+        requested: ResourceBudget,
+    ) -> Result<(), GrantError> {
+        match parent {
+            Some(parent_budget) => {
+                if requested.fits_within(parent_budget) {
+                    Ok(())
+                } else {
+                    Err(GrantError::ExceedsParent)
+                }
+            }
+            None => {
+                if requested.fits_within(self.maximum_budget) {
+                    Ok(())
+                } else {
+                    Err(GrantError::ExceedsMachine)
+                }
+            }
+        }
     }
 }
 
@@ -526,5 +578,124 @@ mod tests {
         assert_eq!(capacity.message_pool_capacity, MAXIMUM_POOL_MESSAGE_COUNT);
         assert_eq!(capacity.inbox_message_capacity, MAXIMUM_INBOX_MESSAGE_COUNT);
         assert!(Limit::derive(capacity).is_ok());
+    }
+    /// The most one actor can hold is never less than what it gets by default.
+    #[test]
+    fn the_machine_maximum_is_at_least_the_default() {
+        let limits = Limit::derive(CAPACITY).unwrap();
+        assert!(limits.budget.fits_within(limits.maximum_budget));
+    }
+
+    /// Only memory differs: inbox storage is fixed when the kernel is built.
+    #[test]
+    fn the_machine_maximum_raises_memory_and_nothing_else() {
+        let limits = Limit::derive(CAPACITY).unwrap();
+        assert!(
+            limits.maximum_budget.memory_budget_in_pages > limits.budget.memory_budget_in_pages
+        );
+        assert_eq!(
+            limits.maximum_budget.inbox_message_budget,
+            limits.budget.inbox_message_budget
+        );
+        assert_eq!(
+            limits.maximum_budget.inbox_byte_budget,
+            limits.budget.inbox_byte_budget
+        );
+        assert_eq!(
+            limits.maximum_budget.staging_queue_message_budget,
+            limits.budget.staging_queue_message_budget
+        );
+    }
+
+    /// No single actor may be promised more memory than actors can share in total.
+    #[test]
+    fn the_machine_maximum_is_all_of_user_memory_and_no_more() {
+        let limits = Limit::derive(CAPACITY).unwrap();
+        let population = derive_actor_population(CAPACITY).unwrap();
+        assert_eq!(
+            u128::from(limits.maximum_budget.memory_budget_in_pages),
+            population.user_frame_count
+        );
+    }
+
+    /// A parent can pass down what it holds, or less.
+    #[test]
+    fn a_child_may_receive_up_to_its_parents_budget() {
+        let limits = Limit::derive(CAPACITY).unwrap();
+        let parent = limits.budget;
+        assert_eq!(limits.check_grant(Some(parent), parent), Ok(()));
+
+        let smaller = ResourceBudget {
+            memory_budget_in_pages: parent.memory_budget_in_pages / 2,
+            ..parent
+        };
+        assert_eq!(limits.check_grant(Some(parent), smaller), Ok(()));
+    }
+
+    /// An actor that holds only the default cannot mint a bigger child, which is the rule that
+    /// keeps a large budget from spreading.
+    #[test]
+    fn a_child_may_not_exceed_its_parents_budget() {
+        let limits = Limit::derive(CAPACITY).unwrap();
+        let greedy = ResourceBudget {
+            memory_budget_in_pages: limits.budget.memory_budget_in_pages + 1,
+            ..limits.budget
+        };
+        assert_eq!(
+            limits.check_grant(Some(limits.budget), greedy),
+            Err(GrantError::ExceedsParent)
+        );
+    }
+
+    /// A parent that was given the machine maximum can pass all of it on.
+    #[test]
+    fn a_host_given_the_maximum_can_grant_it_onward() {
+        let limits = Limit::derive(CAPACITY).unwrap();
+        assert_eq!(
+            limits.check_grant(Some(limits.maximum_budget), limits.maximum_budget),
+            Ok(())
+        );
+    }
+
+    /// The kernel itself, spawning a root, is bounded by the machine rather than a parent.
+    #[test]
+    fn a_root_may_receive_up_to_the_machine_maximum_but_not_beyond() {
+        let limits = Limit::derive(CAPACITY).unwrap();
+        assert_eq!(limits.check_grant(None, limits.maximum_budget), Ok(()));
+
+        let impossible = ResourceBudget {
+            memory_budget_in_pages: limits.maximum_budget.memory_budget_in_pages + 1,
+            ..limits.maximum_budget
+        };
+        assert_eq!(
+            limits.check_grant(None, impossible),
+            Err(GrantError::ExceedsMachine)
+        );
+    }
+
+    /// A child cannot sneak extra inbox room past a parent, even with less memory.
+    #[test]
+    fn every_field_of_the_budget_is_checked_against_the_parent() {
+        let limits = Limit::derive(CAPACITY).unwrap();
+        let parent = limits.budget;
+        for oversized in [
+            ResourceBudget {
+                inbox_message_budget: parent.inbox_message_budget + 1,
+                ..parent
+            },
+            ResourceBudget {
+                inbox_byte_budget: parent.inbox_byte_budget + 1,
+                ..parent
+            },
+            ResourceBudget {
+                staging_queue_message_budget: parent.staging_queue_message_budget + 1,
+                ..parent
+            },
+        ] {
+            assert_eq!(
+                limits.check_grant(Some(parent), oversized),
+                Err(GrantError::ExceedsParent)
+            );
+        }
     }
 }

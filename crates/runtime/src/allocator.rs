@@ -1,7 +1,13 @@
 //! Kernel-backed pages owned by the calling actor.
 //!
-//! This initial interface exposes one contiguous allocation per actor.
-//! Page counts are measured in 4 KiB frames. It is not a general-purpose heap.
+//! The kernel gives an actor one contiguous region that starts at a fixed address and grows at
+//! its end. Each call adds pages to it, and the [`Allocation`] it returns describes only the
+//! pages that call added. Page counts are measured in 4 KiB frames.
+//!
+//! This is the raw interface. [`crate::heap`] builds a general-purpose heap on it and is the
+//! actor's global allocator, so an actor that uses `alloc` must not also call these functions:
+//! pages added behind the heap's back would break the heap's assumption that the region
+//! continues where it left off.
 
 use foundation::{system_call::SystemCall, system_call_status::SystemCallStatus};
 
@@ -66,10 +72,13 @@ pub fn allocate_pages(page_count: usize) -> Result<Allocation, SystemCallStatus>
     })
 }
 
-/// Releases exactly the pages associated with a prior allocation.
+/// Releases the whole region, which the allocation must describe exactly.
+///
+/// The kernel frees the region as a unit, so the allocation has to be the region's first pages and
+/// cover all of them: that is true for a region that has never grown.
 ///
 /// # Errors
-/// Fails when the allocation is not held by this actor or the kernel rejects the release.
+/// Fails when the allocation is not the whole region or the kernel rejects the release.
 pub fn release_pages(allocation: Allocation) -> Result<(), SystemCallStatus> {
     // SAFETY: The arguments identify an allocation made by this actor. The
     // kernel validates that the exact region is still owned before unmapping it.
