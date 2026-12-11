@@ -30,6 +30,7 @@ pub mod stress;
 pub mod system_call;
 pub mod system_call_status;
 pub mod tag;
+pub mod time;
 mod wire_bytes;
 
 /// Register and record conventions for local actor messaging.

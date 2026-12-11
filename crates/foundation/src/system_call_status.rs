@@ -47,7 +47,7 @@ pub struct UnknownSystemCallStatus {
 
 impl SystemCallStatus {
     /// Every status, in numeric order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Accepted,
         Self::UnknownSystemCall,
         Self::PermissionDenied,
@@ -60,6 +60,7 @@ impl SystemCallStatus {
         Self::BufferTooSmall,
         Self::InvalidUserMemory,
         Self::UnsupportedOperation,
+        Self::ActorNotFound,
     ];
 
     /// The number placed in the status register.
@@ -84,6 +85,46 @@ impl TryFrom<u64> for SystemCallStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fails to compile when a status is added without being listed here, which is how
+    /// `ALL` once came to miss `ActorNotFound` and made it decode as an unknown call.
+    const fn is_listed(status: SystemCallStatus) -> bool {
+        match status {
+            SystemCallStatus::Accepted
+            | SystemCallStatus::UnknownSystemCall
+            | SystemCallStatus::PermissionDenied
+            | SystemCallStatus::BudgetExhausted
+            | SystemCallStatus::MalformedAddress
+            | SystemCallStatus::InvalidArgument
+            | SystemCallStatus::TimedOut
+            | SystemCallStatus::InvalidScrollReference
+            | SystemCallStatus::WouldBlock
+            | SystemCallStatus::BufferTooSmall
+            | SystemCallStatus::InvalidUserMemory
+            | SystemCallStatus::UnsupportedOperation
+            | SystemCallStatus::ActorNotFound => true,
+        }
+    }
+
+    #[test]
+    fn all_lists_every_status_exactly_once_in_numeric_order() {
+        for (index, status) in SystemCallStatus::ALL.iter().enumerate() {
+            assert!(is_listed(*status));
+            assert_eq!(status.number(), index as u64, "{status:?} is out of order");
+        }
+        // The first number past the table must not decode.
+        let past_the_end = SystemCallStatus::ALL.len() as u64;
+        assert!(SystemCallStatus::try_from(past_the_end).is_err());
+    }
+
+    #[test]
+    fn actor_not_found_survives_the_round_trip() {
+        let number = SystemCallStatus::ActorNotFound.number();
+        assert_eq!(
+            SystemCallStatus::try_from(number),
+            Ok(SystemCallStatus::ActorNotFound)
+        );
+    }
 
     #[test]
     fn accepted_is_zero() {

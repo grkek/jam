@@ -1,5 +1,6 @@
 //! One module per family of scenarios; `run` dispatches on the assignment.
 
+mod clock;
 mod faults;
 mod flood;
 mod lifecycle;
@@ -43,5 +44,6 @@ pub fn run(assignment: &Assignment, record: &mut [u8]) {
         Scenario::CrashPanic => faults::panic(),
         Scenario::CrashStackOverflow => faults::stack_overflow(),
         Scenario::CrashWriteCode => faults::write_code(),
+        Scenario::TimeAndYield => clock::time_and_yield(),
     }
 }
