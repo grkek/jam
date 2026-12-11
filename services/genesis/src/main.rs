@@ -13,6 +13,9 @@
 #![no_main]
 
 #[cfg(feature = "stress")]
+extern crate alloc;
+
+#[cfg(feature = "stress")]
 mod bootstrap;
 #[cfg(feature = "stress")]
 mod scenarios;

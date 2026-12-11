@@ -13,14 +13,18 @@ use core::hint::spin_loop;
 use foundation::{
     actor::{Actor, Image},
     address::LocalAddress,
+    configuration::Configuration,
     name::Name,
     stress::{BOOTSTRAP_TAG, Bootstrap, HAMMER_TAG, Scenario},
 };
 
 use crate::{
     actors::{
-        control_block::State, divider::default_configuration, inbox::MessageMetadata,
-        message_storage::MESSAGE_POOL, table,
+        control_block::State,
+        divider::{default_configuration, root_configuration},
+        inbox::MessageMetadata,
+        message_storage::MESSAGE_POOL,
+        table,
     },
     architecture::aarch64::{early_console::EarlyConsole, processor, time::read_counter_value},
     information,
@@ -36,7 +40,7 @@ const CLIENTS: usize = 4;
 const CRASHING_CLIENTS: usize = 2;
 const REQUESTS_PER_CLIENT: u64 = 200;
 const PING_PONG_PAIRS: [u64; 3] = [0, 0, 40]; // die-after sequence; 0 = healthy
-const SOLO_VALIDATORS: [Scenario; 8] = [
+const SOLO_VALIDATORS: [Scenario; 9] = [
     Scenario::SelfCycle,
     Scenario::SelfCycle,
     Scenario::SizeProbe,
@@ -45,7 +49,11 @@ const SOLO_VALIDATORS: [Scenario; 8] = [
     Scenario::SystemCallFuzz,
     Scenario::TimeAndYield,
     Scenario::TimeAndYield,
+    Scenario::HeapBudget,
 ];
+
+/// Scenarios that need more than the default memory budget, so they run as root actors.
+const ROOT_VALIDATORS: [Scenario; 1] = [Scenario::HeapGrowth];
 const FAULTS: [Scenario; 7] = [
     Scenario::CrashBreakpoint,
     Scenario::CrashNullWrite,
@@ -211,9 +219,14 @@ impl Plan {
 
     /// Spawn failures are expected under stress, so they are counted, not fatal.
     fn spawn(&mut self) -> Option<LocalAddress> {
+        self.spawn_with(default_configuration())
+    }
+
+    /// Like [`Self::spawn`], with an explicit configuration.
+    fn spawn_with(&mut self, configuration: Configuration) -> Option<LocalAddress> {
         match table::enqueue(Actor::new(
             Name::UNNAMED,
-            default_configuration(),
+            configuration,
             Image::Elf(GENESIS_PROGRAM),
         )) {
             Ok(actor) => {
@@ -361,6 +374,11 @@ impl Plan {
     fn solo_validators(&mut self) {
         for scenario in SOLO_VALIDATORS {
             if let Some(actor) = self.spawn() {
+                self.boot_solo(actor, scenario, 0);
+            }
+        }
+        for scenario in ROOT_VALIDATORS {
+            if let Some(actor) = self.spawn_with(root_configuration()) {
                 self.boot_solo(actor, scenario, 0);
             }
         }

@@ -1,8 +1,13 @@
 //! Dynamic EL0 page allocation and release for the calling actor.
 //!
-//! Initial ABI: AllocatePages takes x0=page count and returns the first
-//! user virtual address in x1. ReleasePages takes x0=that address and
-//! x1=the exact page count. A caller may own one such allocation at a time.
+//! ABI: AllocatePages takes x0=page count and returns in x1 the address of the first page it
+//! added. An actor owns one contiguous region that starts at a fixed address. The first call
+//! creates it, and every later call grows it at the end, so the new pages always continue the
+//! old ones and a heap can treat the region as one ever-longer arena. ReleasePages takes
+//! x0=the region's start and x1=its exact total page count, and frees all of it at once.
+//!
+//! The actor's memory budget bounds the region's total size, not each call. A call that cannot
+//! be satisfied in full leaves the region exactly as it was.
 //!
 //! Physical pages are zero-initialised and mapped user-writable, never
 //! executable. The kernel owns the page tables and enforces the actor's
@@ -32,8 +37,9 @@ use crate::{
 
 /// Reserved lower-half range for an actor's first dynamically allocated region.
 const DYNAMIC_MEMORY_START_ADDRESS: usize = 0x0000_0040_0000_0000;
-/// The initial implementation supports at most 1 MiB per actor.
-const MAXIMUM_DYNAMIC_PAGE_COUNT: usize = 256;
+/// The largest region the address space reserves for one actor: 1 GiB. It sits far below the
+/// user stack and far above the program image, and the budget is what actually limits an actor.
+const MAXIMUM_DYNAMIC_PAGE_COUNT: usize = 1 << 18;
 
 type CallResult = Result<usize, SystemCallStatus>;
 
@@ -49,13 +55,17 @@ fn current_actor_slot() -> Result<usize, SystemCallStatus> {
 }
 
 /// Invalidate old mappings on every core before returning their frames to the allocator.
+///
+/// Unmaps `page_count` pages starting at region page `first_page_index`, so a failed growth can
+/// give back only what it added.
 fn unmap_and_reclaim(
     address_space: &mut AddressSpace,
     frame_allocator: &mut FrameAllocator,
     address_space_identifier: u16,
+    first_page_index: usize,
     page_count: usize,
 ) {
-    for page_index in 0..page_count {
+    for page_index in first_page_index..first_page_index + page_count {
         let address = DYNAMIC_MEMORY_START_ADDRESS + page_index * PAGE_BYTE_COUNT;
         let frame = address_space
             .unmap_page(address)
@@ -85,8 +95,12 @@ fn allocate(page_count: usize) -> CallResult {
         if actor.state != State::Running {
             return Err(SystemCallStatus::InvalidArgument);
         }
-        if actor.dynamic_memory_page_count != 0 {
-            return Err(SystemCallStatus::InvalidArgument);
+        let existing_page_count = actor.dynamic_memory_page_count;
+        let total_page_count = existing_page_count
+            .checked_add(page_count)
+            .ok_or(SystemCallStatus::BudgetExhausted)?;
+        if total_page_count > MAXIMUM_DYNAMIC_PAGE_COUNT {
+            return Err(SystemCallStatus::BudgetExhausted);
         }
         let budget = actor
             .configuration
@@ -94,7 +108,7 @@ fn allocate(page_count: usize) -> CallResult {
             .ok_or(SystemCallStatus::InvalidArgument)?
             .resource_budget
             .memory_budget_in_pages as usize;
-        if page_count > budget {
+        if total_page_count > budget {
             return Err(SystemCallStatus::BudgetExhausted);
         }
         let address_space = actor
@@ -102,10 +116,12 @@ fn allocate(page_count: usize) -> CallResult {
             .as_mut()
             .ok_or(SystemCallStatus::InvalidArgument)?;
         let identifier = actor.address_space_identifier;
+        let first_new_address =
+            DYNAMIC_MEMORY_START_ADDRESS + existing_page_count * PAGE_BYTE_COUNT;
 
         // This fixed arena is deliberately disjoint from current ELF images and stacks.
         // Reject it if a future loader or mapping happens to occupy the range.
-        if (0..page_count).any(|page_index| {
+        if (existing_page_count..total_page_count).any(|page_index| {
             address_space
                 .lookup_page(DYNAMIC_MEMORY_START_ADDRESS + page_index * PAGE_BYTE_COUNT)
                 .is_some()
@@ -119,7 +135,7 @@ fn allocate(page_count: usize) -> CallResult {
             let mut mapped_page_count = 0;
 
             let result = (|| {
-                for page_index in 0..page_count {
+                for page_index in existing_page_count..total_page_count {
                     let frame = frame_allocator
                         .allocate_frame()
                         .ok_or(SystemCallStatus::BudgetExhausted)?;
@@ -146,10 +162,12 @@ fn allocate(page_count: usize) -> CallResult {
             })();
 
             if result.is_err() {
+                // Give back only the pages this call added; the existing region stays intact.
                 unmap_and_reclaim(
                     address_space,
                     frame_allocator,
                     identifier,
+                    existing_page_count,
                     mapped_page_count,
                 );
             }
@@ -158,8 +176,8 @@ fn allocate(page_count: usize) -> CallResult {
         .ok_or(SystemCallStatus::BudgetExhausted)?;
 
         allocation_result?;
-        actor.dynamic_memory_page_count = page_count;
-        Ok(DYNAMIC_MEMORY_START_ADDRESS)
+        actor.dynamic_memory_page_count = total_page_count;
+        Ok(first_new_address)
     })
     .ok_or(SystemCallStatus::InvalidArgument)?
 }
@@ -190,6 +208,7 @@ fn release(start_address: usize, page_count: usize) -> CallResult {
                 address_space,
                 frame_allocator,
                 actor.address_space_identifier,
+                0,
                 page_count,
             );
         })

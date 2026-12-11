@@ -183,11 +183,14 @@ fn actor_slot(slot_index: usize) -> Option<&'static Slot> {
     Some(unsafe { &*chunk.add(slot_index % SLOTS_PER_CHUNK) })
 }
 
-/// Rejects a configuration whose budget is above the ceiling of this boot.
+/// Rejects a configuration whose budget is above what one actor can hold on this machine.
+///
+/// This is the outer bound only. Whether a particular parent may grant a particular budget is
+/// decided where the spawn is requested, because only the requester knows who the parent is.
 fn check_budget(configuration: &Configuration) -> Result<(), SpawnError> {
     if configuration
         .resource_budget
-        .fits_within(system_limit().budget)
+        .fits_within(system_limit().maximum_budget)
     {
         Ok(())
     } else {

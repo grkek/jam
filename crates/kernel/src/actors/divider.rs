@@ -46,3 +46,13 @@ pub fn system_limit() -> Limit {
 pub fn default_configuration() -> Configuration {
     Configuration::with_budget(system_limit().budget)
 }
+
+/// The configuration of a root actor: one the kernel starts itself, with no parent to hold it back.
+///
+/// It receives the machine maximum, which is the most any one actor can hold. Everything a root
+/// spawns is bounded by what the root holds, so this is where a large budget is introduced and
+/// where it can be limited.
+#[must_use]
+pub fn root_configuration() -> Configuration {
+    Configuration::with_budget(system_limit().maximum_budget)
+}

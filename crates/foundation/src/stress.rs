@@ -89,11 +89,15 @@ pub enum Scenario {
     CrashWriteCode = 26,
     /// Reads the monotonic clock and yields repeatedly, checking both behave.
     TimeAndYield = 27,
+    /// Builds a heap far larger than the default memory budget. Run with the root budget.
+    HeapGrowth = 28,
+    /// Grows a heap with the default budget until the kernel refuses, then checks it survives.
+    HeapBudget = 29,
 }
 
 impl Scenario {
     /// Every scenario; the single source of truth for [`Scenario::from_number`].
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 30] = [
         Self::PingPong,
         Self::CollectorSender,
         Self::Collector,
@@ -122,6 +126,8 @@ impl Scenario {
         Self::CrashStackOverflow,
         Self::CrashWriteCode,
         Self::TimeAndYield,
+        Self::HeapGrowth,
+        Self::HeapBudget,
     ];
 
     /// Returns the number used in the wire format.
@@ -162,6 +168,8 @@ impl Scenario {
             25 => Some(Self::CrashStackOverflow),
             26 => Some(Self::CrashWriteCode),
             27 => Some(Self::TimeAndYield),
+            28 => Some(Self::HeapGrowth),
+            29 => Some(Self::HeapBudget),
             _ => None,
         }
     }
