@@ -36,13 +36,15 @@ const CLIENTS: usize = 4;
 const CRASHING_CLIENTS: usize = 2;
 const REQUESTS_PER_CLIENT: u64 = 200;
 const PING_PONG_PAIRS: [u64; 3] = [0, 0, 40]; // die-after sequence; 0 = healthy
-const SOLO_VALIDATORS: [Scenario; 6] = [
+const SOLO_VALIDATORS: [Scenario; 8] = [
     Scenario::SelfCycle,
     Scenario::SelfCycle,
     Scenario::SizeProbe,
     Scenario::SizeProbe,
     Scenario::SystemCallFuzz,
     Scenario::SystemCallFuzz,
+    Scenario::TimeAndYield,
+    Scenario::TimeAndYield,
 ];
 const FAULTS: [Scenario; 7] = [
     Scenario::CrashBreakpoint,

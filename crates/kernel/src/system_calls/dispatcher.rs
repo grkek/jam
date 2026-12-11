@@ -69,8 +69,11 @@ pub fn dispatch(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
 
         Ok(SystemCall::ReceiveMessage) => super::messaging_calls::receive_message(trap_frame),
 
-        Ok(SystemCall::YieldExecution) => unsupported_call(trap_frame),
-        Ok(SystemCall::ReadMonotonicTime) => unsupported_call(trap_frame),
+        Ok(SystemCall::YieldExecution) => super::execution_calls::yield_execution(trap_frame),
+        Ok(SystemCall::ReadMonotonicTime) => {
+            super::execution_calls::read_monotonic_time(frame);
+            trap_frame
+        }
         Ok(SystemCall::MapDeviceMemory) => unsupported_call(trap_frame),
         Ok(SystemCall::UnmapDeviceMemory) => unsupported_call(trap_frame),
         Ok(SystemCall::BindInterrupt) => unsupported_call(trap_frame),

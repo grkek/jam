@@ -87,11 +87,13 @@ pub enum Scenario {
     CrashStackOverflow = 25,
     /// Deliberately triggers a write-code exception.
     CrashWriteCode = 26,
+    /// Reads the monotonic clock and yields repeatedly, checking both behave.
+    TimeAndYield = 27,
 }
 
 impl Scenario {
     /// Every scenario; the single source of truth for [`Scenario::from_number`].
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::PingPong,
         Self::CollectorSender,
         Self::Collector,
@@ -119,6 +121,7 @@ impl Scenario {
         Self::CrashPanic,
         Self::CrashStackOverflow,
         Self::CrashWriteCode,
+        Self::TimeAndYield,
     ];
 
     /// Returns the number used in the wire format.
@@ -158,6 +161,7 @@ impl Scenario {
             24 => Some(Self::CrashPanic),
             25 => Some(Self::CrashStackOverflow),
             26 => Some(Self::CrashWriteCode),
+            27 => Some(Self::TimeAndYield),
             _ => None,
         }
     }
@@ -267,7 +271,7 @@ mod tests {
     #[test]
     fn unknown_scenario_is_rejected() {
         assert_eq!(Scenario::from_number(u64::MAX), None);
-        assert_eq!(Scenario::from_number(27), None);
+        assert_eq!(Scenario::from_number(Scenario::ALL.len() as u64), None);
     }
 
     #[test]

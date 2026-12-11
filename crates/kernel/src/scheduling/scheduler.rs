@@ -415,6 +415,21 @@ fn schedule(
     dispatch_next(core_local, periodic_balance)
 }
 
+/// Lets the calling actor give up the rest of its turn, as `YieldExecution` requires.
+///
+/// `saved_frame_address` is the trap frame the supervisor call saved. The caller must already
+/// have written the call's result into it, because the actor resumes from that frame. When no
+/// other actor is eligible the same frame comes straight back, so a yield is never a wait.
+///
+/// Runs with interrupts masked on the exception stack, like the timer path it shares.
+#[must_use]
+pub fn yield_current_actor(saved_frame_address: usize) -> usize {
+    let Some(core_local) = current_core_local() else {
+        return saved_frame_address;
+    };
+    schedule(core_local, saved_frame_address, false)
+}
+
 /// Picks the next runnable frame after `FinishActor` relinquishes its core.
 #[must_use]
 pub fn pick_next_after_finish(core_local: &CoreLocal) -> usize {
