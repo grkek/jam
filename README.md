@@ -30,15 +30,17 @@ cargo install cargo-binutils
 ```
 
 ```sh
-cargo test                                    # host-side tests
-cargo xtask build                             # build every board
-cargo xtask build --board virtual             # build QEMU virtual board
-cargo xtask build --board raspberry-pi-4      # build Raspberry Pi 4
-cargo xtask build --release                   # build every board in release mode
-cargo xtask run                               # boot QEMU virtual board with eight cores
-cargo xtask run-raspberry-pi-4                # boot QEMU on Raspberry Pi 4 board
-cargo xtask run   --stress                    # boot QEMU virtual board with eight cores and run the stress test
-cargo xtask run-raspberry-pi-4 --stress       # boot QEMU on Raspberry Pi 4 board and run the stress test
+cargo test                                       # host-side tests
+cargo xtask build                                # build every board
+cargo xtask build --board virtual                # build QEMU virtual board
+cargo xtask build --board raspberry-pi-4         # build Raspberry Pi 4
+cargo xtask build --release                      # build every board in release mode
+cargo xtask run                                  # boot QEMU virtual board with eight cores
+cargo xtask run-raspberry-pi-4                   # boot QEMU on Raspberry Pi 4 board
+cargo xtask run   --stress                       # boot QEMU virtual board with eight cores and run the stress test
+cargo xtask run-raspberry-pi-4 --stress          # boot QEMU on Raspberry Pi 4 board and run the stress test
+cargo xtask run   --residency                    # boot QEMU virtual board with eight cores and run the residency test
+cargo xtask run-raspberry-pi-4 --residency       # boot QEMU on Raspberry Pi 4 board and run the residency test
 ```
 
 Build output goes into `target/<board>/`.
