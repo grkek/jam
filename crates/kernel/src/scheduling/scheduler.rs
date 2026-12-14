@@ -13,7 +13,10 @@ use foundation::address::LocalAddress;
 
 use super::core_local::{CoreLocal, NO_ACTOR, core_locals, current_core_local};
 use crate::{
-    actors::{control_block::State, table::with_control_block},
+    actors::{
+        control_block::State, lifecycle::end_current_actor_without_dispatch,
+        supervision::take_termination_request, table::with_control_block,
+    },
     architecture::aarch64::{
         exceptions::TrapFrame,
         generic_timer::{rearm_tick, start_tick},
@@ -270,6 +273,38 @@ fn claim_next_runnable(core_local: &CoreLocal) -> Option<(usize, usize, Option<(
     }
 }
 
+/// Claims the next runnable actor, ending any that were asked to end instead of running them.
+///
+/// An actor that is asked to end while queued must never execute another instruction of user
+/// code. It is claimed like any other, made current on this core just long enough to end through
+/// the ordinary path, and the search for work goes on. This is a loop, not a recursion, so a
+/// cascade of terminations costs time and never kernel stack.
+fn claim_and_reap(core_local: &CoreLocal) -> Option<(usize, usize, Option<(u64, u16)>, bool)> {
+    loop {
+        let claimed = claim_next_runnable(core_local)?;
+        let slot_index = claimed.0;
+        let Some(cause) = take_termination_request(slot_index) else {
+            return Some(claimed);
+        };
+        core_local.set_current_slot_index(slot_index);
+        let _ = end_current_actor_without_dispatch(core_local, cause);
+        core_local.set_current_slot_index(NO_ACTOR);
+    }
+}
+
+/// Ends the actor running on this core if someone asked it to, returning the frame to resume.
+///
+/// Interrupts only land on user code, so the interrupted context is the actor itself, and ending
+/// it here is the same as it faulting at this instant.
+fn end_current_actor_if_requested(core_local: &CoreLocal) -> Option<usize> {
+    let slot_index = core_local.current_slot_index();
+    if slot_index == NO_ACTOR {
+        return None;
+    }
+    let cause = take_termination_request(slot_index)?;
+    crate::actors::lifecycle::end_current_actor(cause)
+}
+
 /// Returns the next actor frame, favoring local work before optional stealing.
 fn dispatch_next(core_local: &CoreLocal, periodic_balance: bool) -> usize {
     // Demand-driven stealing when empty, with a periodic path to correct
@@ -277,10 +312,10 @@ fn dispatch_next(core_local: &CoreLocal, periodic_balance: bool) -> usize {
     if periodic_balance {
         rebalance(core_local);
     }
-    let mut next_actor = claim_next_runnable(core_local);
+    let mut next_actor = claim_and_reap(core_local);
     if next_actor.is_none() && !periodic_balance {
         rebalance(core_local);
-        next_actor = claim_next_runnable(core_local);
+        next_actor = claim_and_reap(core_local);
     }
 
     match next_actor {
@@ -445,6 +480,10 @@ pub fn on_timer_tick(interrupted_frame_address: usize) -> usize {
     };
     let tick = core_local.increment_tick_count();
 
+    if let Some(next_frame) = end_current_actor_if_requested(core_local) {
+        return next_frame;
+    }
+
     if tick % 100 == 0 {
         let (used, capacity) =
             crate::scheduling::idle::interrupt_stack_high_water_bytes(core_local.core_index());
@@ -538,6 +577,9 @@ pub fn on_reschedule_interrupt(interrupted_frame_address: usize) -> usize {
     let Some(core_local) = current_core_local() else {
         return interrupted_frame_address;
     };
+    if let Some(next_frame) = end_current_actor_if_requested(core_local) {
+        return next_frame;
+    }
     // Polling-driver notifications need only return from WFI when no work waits.
     if core_local.queue().lock().is_empty() {
         return interrupted_frame_address;

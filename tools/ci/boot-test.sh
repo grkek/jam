@@ -68,15 +68,17 @@ else
 
     spawn_failures=$(field "spawn failures")
     stranded=$(field "stranded")
+    unfinished=$(field "unfinished")
     expected_faults=$(field "deliberate faults expected")
     stale=$(field "stale messages accepted")
     observed_faults=$(sed '/Stress core complete:/q' "$log" | grep -c " fault on core " || true)
 
-    echo "spawn failures: $spawn_failures, stranded: $stranded, stale: $stale"
+    echo "spawn failures: $spawn_failures, stranded: $stranded, unfinished: $unfinished, stale: $stale"
     echo "faults: expected $expected_faults, observed $observed_faults"
 
     [[ "$spawn_failures" == 0 ]] || fail "$spawn_failures spawn failures"
     [[ "$stranded" == 0 ]] || fail "$stranded actors never received a bootstrap message"
+    [[ "$unfinished" == 0 ]] || fail "$unfinished validators had not finished: a hung actor never faults"
     [[ "$stale" == 0 ]] || fail "dead actors accepted $stale messages"
     [[ "$observed_faults" == "$expected_faults" ]] \
       || fail "expected $expected_faults actor faults but the log shows $observed_faults"

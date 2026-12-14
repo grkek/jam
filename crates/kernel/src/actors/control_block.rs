@@ -1,8 +1,12 @@
 //! Everything the kernel knows about one actor.
 
 use foundation::{
-    address::LocalAddress, cause::Cause, configuration::Configuration, name::Name,
+    address::LocalAddress,
+    cause::Cause,
+    configuration::Configuration,
+    name::Name,
     resource_budget::MAXIMUM_INBOX_MESSAGE_COUNT,
+    supervision::{INBOX_FAREWELL_RESERVE, MAXIMUM_WATCHERS},
 };
 
 use crate::{
@@ -27,6 +31,11 @@ pub enum State {
     Exiting,
 }
 
+/// Slots of inbox storage: the ordinary capacity, the headroom kept for farewells, and one more
+/// for a farewell that is leased out for copying while the others stay queued.
+pub const INBOX_STORAGE_SLOT_COUNT: usize =
+    MAXIMUM_INBOX_MESSAGE_COUNT + INBOX_FAREWELL_RESERVE + 1;
+
 /// One slot of the actor table.
 // The parent and configuration are read by the lifecycle code that comes next.
 #[allow(dead_code)]
@@ -50,7 +59,7 @@ pub struct ControlBlock {
     /// Why the actor ended. Set when it starts exiting, cleared when the slot is reused.
     pub exit_cause: Option<Cause>,
     /// Inbox.
-    pub inbox: Option<Inbox<MessageHandle, LocalAddress, MAXIMUM_INBOX_MESSAGE_COUNT>>,
+    pub inbox: Option<Inbox<MessageHandle, LocalAddress, INBOX_STORAGE_SLOT_COUNT>>,
     /// True only while this incarnation owns one runnable queue entry.
     ///
     /// Protected by this control block's lock; work stealing moves the
@@ -62,6 +71,18 @@ pub struct ControlBlock {
     pub pending_message_releases: usize,
     /// Number of pages in this actor's one currently allocated dynamic region.
     pub dynamic_memory_page_count: usize,
+    /// Actors that asked to be told when this one ends. Each is told once, then forgotten.
+    pub watchers: [Option<LocalAddress>; MAXIMUM_WATCHERS],
+    /// Pending relationships that will each produce at most one farewell for this actor: watches
+    /// it placed that have not fired, plus tethered children that have not ended.
+    pub farewell_commitments: usize,
+    /// Live children, so a parent with none skips searching the table when it ends.
+    pub child_count: usize,
+    /// Whether tethered failures reach this actor as farewells instead of bringing it down.
+    pub is_guardian: bool,
+    /// Why someone asked this actor to end. It acts on this at its next scheduling point, which
+    /// is the only place an actor running on another core can be reached safely.
+    pub termination_request: Option<Cause>,
 }
 
 impl ControlBlock {
@@ -81,6 +102,11 @@ impl ControlBlock {
         last_core_index: None,
         pending_message_releases: 0,
         dynamic_memory_page_count: 0,
+        watchers: [None; MAXIMUM_WATCHERS],
+        farewell_commitments: 0,
+        child_count: 0,
+        is_guardian: false,
+        termination_request: None,
     };
 
     /// Changes the actor's state and updates diagnostic accounting.

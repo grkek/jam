@@ -40,7 +40,13 @@ const CLIENTS: usize = 4;
 const CRASHING_CLIENTS: usize = 2;
 const REQUESTS_PER_CLIENT: u64 = 200;
 const PING_PONG_PAIRS: [u64; 3] = [0, 0, 40]; // die-after sequence; 0 = healthy
-const SOLO_VALIDATORS: [Scenario; 9] = [
+/// Most validators the plan tracks to completion.
+const MUST_FINISH_CAPACITY: usize = 32;
+
+/// How long validators are given to finish, which is far longer than any of them needs.
+const VALIDATOR_DEADLINE_MILLISECONDS: u64 = 30_000;
+
+const SOLO_VALIDATORS: [Scenario; 12] = [
     Scenario::SelfCycle,
     Scenario::SelfCycle,
     Scenario::SizeProbe,
@@ -50,6 +56,9 @@ const SOLO_VALIDATORS: [Scenario; 9] = [
     Scenario::TimeAndYield,
     Scenario::TimeAndYield,
     Scenario::HeapBudget,
+    Scenario::LifecycleWatch,
+    Scenario::LifecycleTether,
+    Scenario::StewardDemo,
 ];
 
 /// Scenarios that need more than the default memory budget, so they run as root actors.
@@ -85,7 +94,7 @@ const BOOTSTRAP_ATTEMPTS: u32 = 100_000;
 const FALLBACK_COUNTER_FREQUENCY: u64 = 62_500_000;
 
 /// Genesis ELF built independently from other services.
-static GENESIS_PROGRAM: &[u8] = include_bytes!(env!("GENESIS_ELF_PATH"));
+use crate::programs::GENESIS_PROGRAM;
 
 /// Runs the whole plan. Returns once every phase has been launched and reported.
 pub fn run() {
@@ -102,6 +111,7 @@ pub fn run() {
     plan.dead_letter_spam();
     plan.churn_waves();
     plan.quiet_leak_check();
+    plan.await_validators();
     plan.report("Stress core complete");
 
     plan.exhaustion();
@@ -123,6 +133,11 @@ struct Plan {
     stale_accepted: usize,
     /// The first actors to die on purpose, kept as dead-address targets.
     crashed: [Option<LocalAddress>; 2],
+    /// Validators with a finite job, which must all end by the time the core plan is reported.
+    must_finish: [Option<LocalAddress>; MUST_FINISH_CAPACITY],
+    /// How many of those were still alive at the deadline. A validator that hangs passes every
+    /// other check, because a hung actor never faults, so this is the only thing that catches it.
+    unfinished: usize,
 }
 
 impl Plan {
@@ -132,6 +147,8 @@ impl Plan {
             spawned: 0,
             spawn_failures: 0,
             stranded: 0,
+            must_finish: [None; MUST_FINISH_CAPACITY],
+            unfinished: 0,
             expected_faults: 0,
             stale_accepted: 0,
             crashed: [None; 2],
@@ -201,10 +218,11 @@ impl Plan {
     fn report(&self, label: &str) {
         information!(
             EarlyConsole,
-            "{label}: {} actors, {} spawn failures, {} stranded, {} deliberate faults expected, {} stale messages accepted",
+            "{label}: {} actors, {} spawn failures, {} stranded, {} unfinished, {} deliberate faults expected, {} stale messages accepted",
             self.spawned,
             self.spawn_failures,
             self.stranded,
+            self.unfinished,
             self.expected_faults,
             self.stale_accepted,
         );
@@ -375,12 +393,53 @@ impl Plan {
         for scenario in SOLO_VALIDATORS {
             if let Some(actor) = self.spawn() {
                 self.boot_solo(actor, scenario, 0);
+                self.expect_to_finish(actor);
             }
         }
         for scenario in ROOT_VALIDATORS {
             if let Some(actor) = self.spawn_with(root_configuration()) {
                 self.boot_solo(actor, scenario, 0);
+                self.expect_to_finish(actor);
             }
+        }
+    }
+
+    /// Records an actor whose job is finite, so a hang is reported rather than silently passed.
+    fn expect_to_finish(&mut self, actor: LocalAddress) {
+        if let Some(slot) = self.must_finish.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(actor);
+        }
+    }
+
+    /// Waits for every actor recorded by [`Self::expect_to_finish`] to end, up to a deadline.
+    fn await_validators(&mut self) {
+        let deadline =
+            read_counter_value().saturating_add(ticks_for(VALIDATOR_DEADLINE_MILLISECONDS));
+        loop {
+            let mut waiting = false;
+            for slot in &mut self.must_finish {
+                if let Some(actor) = *slot {
+                    if has_ended(actor) {
+                        *slot = None;
+                    } else {
+                        waiting = true;
+                    }
+                }
+            }
+            if !waiting {
+                return;
+            }
+            if read_counter_value() >= deadline {
+                break;
+            }
+            wait_until(read_counter_value().saturating_add(ticks_for(1)));
+        }
+        for actor in self.must_finish.into_iter().flatten() {
+            self.unfinished += 1;
+            warning!(
+                EarlyConsole,
+                "Validator {actor} had not finished after {VALIDATOR_DEADLINE_MILLISECONDS} ms"
+            );
         }
     }
 
@@ -551,4 +610,13 @@ fn wait_until(deadline: u64) {
     while read_counter_value() < deadline {
         processor::wait_for_event();
     }
+}
+
+/// Whether the actor at `address` has ended: gone, or no longer the incarnation that was started.
+fn has_ended(address: LocalAddress) -> bool {
+    table::with_control_block(address.slot_index() as usize, |actor| {
+        actor.generation_counter != address.generation_counter()
+            || matches!(actor.state, State::Free | State::Exiting)
+    })
+    .unwrap_or(true)
 }

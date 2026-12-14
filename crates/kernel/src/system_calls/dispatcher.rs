@@ -8,22 +8,42 @@ use foundation::{
 use crate::architecture::aarch64::exceptions::TrapFrame;
 
 use super::actor_calls::{current_address, find_actor_by_name, finish_actor};
+use crate::{
+    actors::{lifecycle::end_current_actor, supervision::take_termination_request},
+    scheduling::core_local::{NO_ACTOR, current_core_local},
+};
+
+/// Ends the calling actor if someone asked it to end, returning the frame to resume instead.
+fn end_if_requested() -> Option<usize> {
+    let slot_index = current_core_local()?.current_slot_index();
+    if slot_index == NO_ACTOR {
+        return None;
+    }
+    let cause = take_termination_request(slot_index)?;
+    end_current_actor(cause)
+}
 
 /// Handles an SVC from EL0 and writes its result into the saved frame.
 ///
 /// `FinishActor` may return another actor's frame or the idle frame.
 #[must_use]
 pub fn dispatch(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
+    // An actor that was asked to end must not get any further call served, least of all one that
+    // would park it where nothing would ever wake it to end.
+    if let Some(next_frame) = end_if_requested() {
+        return next_frame as *mut TrapFrame;
+    }
+
     // SAFETY: The exception vector supplied a valid, exclusively owned frame.
     let frame = unsafe { &mut *trap_frame };
     let call_number = frame.general_registers[usize::from(SYSTEM_CALL_NUMBER_REGISTER)];
 
     match SystemCall::try_from(call_number) {
-        Ok(SystemCall::SpawnActor) => unsupported_call(trap_frame),
-        Ok(SystemCall::TerminateActor) => unsupported_call(trap_frame),
-        Ok(SystemCall::WatchActor) => unsupported_call(trap_frame),
-        Ok(SystemCall::UnwatchActor) => unsupported_call(trap_frame),
-        Ok(SystemCall::BecomeGuardian) => unsupported_call(trap_frame),
+        Ok(SystemCall::SpawnActor) => super::lifecycle_calls::spawn_actor(trap_frame),
+        Ok(SystemCall::TerminateActor) => super::lifecycle_calls::terminate_actor(trap_frame),
+        Ok(SystemCall::WatchActor) => super::lifecycle_calls::watch_actor(trap_frame),
+        Ok(SystemCall::UnwatchActor) => super::lifecycle_calls::unwatch_actor(trap_frame),
+        Ok(SystemCall::BecomeGuardian) => super::lifecycle_calls::become_guardian(trap_frame),
 
         Ok(SystemCall::TellActor) => super::messaging_calls::tell_actor(trap_frame),
 

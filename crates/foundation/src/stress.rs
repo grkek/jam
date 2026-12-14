@@ -93,11 +93,30 @@ pub enum Scenario {
     HeapGrowth = 28,
     /// Grows a heap with the default budget until the kernel refuses, then checks it survives.
     HeapBudget = 29,
+    /// Spins until it is terminated, and never ends by itself.
+    SpinForever = 30,
+    /// Spawns, watches and terminates children, and checks every farewell it receives.
+    LifecycleWatch = 31,
+    /// Runs one subject for each way a tether, guardian or cascade can play out, and checks them.
+    LifecycleTether = 32,
+    /// One actor in a tether, guardian or cascade test. `param` is a `SUBJECT_*` value.
+    LifecycleSubject = 33,
+    /// Tries to terminate its parent without the right to, and expects to be refused.
+    TerminateIntruder = 34,
+    /// Runs a steward over actors: restarts a flaky child until it works, and gives up on a hopeless one.
+    StewardDemo = 35,
 }
+
+/// The subject's child fails, the failure travels the tether, and the subject falls with it.
+pub const SUBJECT_FALLS: u64 = 0;
+/// The subject is a guardian, so its child's failure arrives as a farewell and it carries on.
+pub const SUBJECT_GUARDIAN: u64 = 1;
+/// The subject spawns one child that cascades and one that is detached, then ends.
+pub const SUBJECT_RELEASES_CHILDREN: u64 = 2;
 
 impl Scenario {
     /// Every scenario; the single source of truth for [`Scenario::from_number`].
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 36] = [
         Self::PingPong,
         Self::CollectorSender,
         Self::Collector,
@@ -128,6 +147,12 @@ impl Scenario {
         Self::TimeAndYield,
         Self::HeapGrowth,
         Self::HeapBudget,
+        Self::SpinForever,
+        Self::LifecycleWatch,
+        Self::LifecycleTether,
+        Self::LifecycleSubject,
+        Self::TerminateIntruder,
+        Self::StewardDemo,
     ];
 
     /// Returns the number used in the wire format.
@@ -170,6 +195,12 @@ impl Scenario {
             27 => Some(Self::TimeAndYield),
             28 => Some(Self::HeapGrowth),
             29 => Some(Self::HeapBudget),
+            30 => Some(Self::SpinForever),
+            31 => Some(Self::LifecycleWatch),
+            32 => Some(Self::LifecycleTether),
+            33 => Some(Self::LifecycleSubject),
+            34 => Some(Self::TerminateIntruder),
+            35 => Some(Self::StewardDemo),
             _ => None,
         }
     }
@@ -258,7 +289,15 @@ impl Bootstrap {
             || (matches!(self.scenario, Scenario::PingPong)
                 && self.param != 0
                 && self.param < PING_PONG_EXCHANGES);
-        dies as usize
+        // Scenarios that spawn children also account for the children they make fail on purpose.
+        let caused = match self.scenario {
+            Scenario::LifecycleWatch => 1,
+            Scenario::LifecycleTether => 2,
+            // Two crashes before the flaky child works, then three before the steward gives up.
+            Scenario::StewardDemo => 5,
+            _ => 0,
+        };
+        dies as usize + caused
     }
 }
 
@@ -327,5 +366,11 @@ mod tests {
         assert_eq!(faults(Scenario::PingPong, 40), 1);
         assert_eq!(faults(Scenario::PingPong, PING_PONG_EXCHANGES), 0);
         assert_eq!(faults(Scenario::QuickExit, 0), 0);
+        // These make their own children crash, and every crash must be accounted for.
+        assert_eq!(faults(Scenario::LifecycleWatch, 0), 1);
+        assert_eq!(faults(Scenario::LifecycleTether, 0), 2);
+        assert_eq!(faults(Scenario::StewardDemo, 0), 5);
+        assert_eq!(faults(Scenario::LifecycleSubject, SUBJECT_FALLS), 0);
+        assert_eq!(faults(Scenario::SpinForever, 0), 0);
     }
 }

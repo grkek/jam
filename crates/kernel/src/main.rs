@@ -20,6 +20,7 @@ pub mod messaging;
 pub mod observation;
 /// Early physical hardware configuration for the selected platform.
 pub mod platform;
+pub mod programs;
 /// Per-core execution and actor scheduling.
 pub mod scheduling;
 /// Synchronization primitives shared by kernel cores.

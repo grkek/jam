@@ -37,7 +37,7 @@ use foundation::{
 };
 
 /// Decodes a packed local address, rejecting slots that cannot exist on this node.
-fn local_address(packed: u64) -> Result<LocalAddress, SystemCallStatus> {
+pub(super) fn local_address(packed: u64) -> Result<LocalAddress, SystemCallStatus> {
     let address = LocalAddress::from_packed(packed);
     if address.slot_index() as usize >= actor_slot_ceiling() {
         return Err(SystemCallStatus::MalformedAddress);
@@ -46,7 +46,7 @@ fn local_address(packed: u64) -> Result<LocalAddress, SystemCallStatus> {
 }
 
 /// Resolves identity from the scheduler rather than from an actor argument.
-fn caller() -> Result<LocalAddress, SystemCallStatus> {
+pub(super) fn caller() -> Result<LocalAddress, SystemCallStatus> {
     let (status, packed) = current_address();
     if status != SystemCallStatus::Accepted {
         return Err(status);
@@ -55,7 +55,7 @@ fn caller() -> Result<LocalAddress, SystemCallStatus> {
 }
 
 /// Applies an operation under the current incarnation's actor lock.
-fn with_caller<Output>(
+pub(super) fn with_caller<Output>(
     address: LocalAddress,
     operation: impl FnOnce(&mut ControlBlock) -> Output,
 ) -> Output {
@@ -70,14 +70,14 @@ fn with_caller<Output>(
 }
 
 /// Copies all argument registers before any handler publishes a resumable frame.
-fn arguments(trap_frame: *mut TrapFrame) -> [u64; 6] {
+pub(super) fn arguments(trap_frame: *mut TrapFrame) -> [u64; 6] {
     // SAFETY: The dispatcher supplies the live, exclusively owned saved frame.
     let frame = unsafe { &*trap_frame };
     core::array::from_fn(|index| frame.general_registers.get(index).copied().unwrap_or(0))
 }
 
 /// Writes a result before the saved frame can become runnable on another core.
-fn answer(trap_frame: *mut TrapFrame, status: SystemCallStatus, value: u64) {
+pub(super) fn answer(trap_frame: *mut TrapFrame, status: SystemCallStatus, value: u64) {
     // SAFETY: The handler still owns this frame; parked frames are never passed here.
     let frame = unsafe { &mut *trap_frame };
     if let Some(register) = frame.general_registers.get_mut(0) {
@@ -329,6 +329,16 @@ pub fn await_inbox(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
                         halt_machine();
                     }
                     answer(trap_frame, SystemCallStatus::TimedOut, 0);
+                    return false;
+                }
+                if actor.termination_request.is_some() {
+                    // Asked to end after entering this call: do not park, or nothing would ever
+                    // wake the actor to carry it out. It resumes, and the request is honored at
+                    // the next interrupt or call.
+                    if !inbox.cancel_armed_wait(token) {
+                        halt_machine();
+                    }
+                    answer(trap_frame, SystemCallStatus::Accepted, 0);
                     return false;
                 }
                 if inbox.finish_park(token) != ParkResult::Parked {

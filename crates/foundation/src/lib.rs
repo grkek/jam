@@ -27,6 +27,7 @@ pub mod physical_memory;
 pub mod resource_budget;
 pub mod scroll;
 pub mod stress;
+pub mod supervision;
 pub mod system_call;
 pub mod system_call_status;
 pub mod tag;

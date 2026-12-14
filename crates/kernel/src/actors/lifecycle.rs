@@ -12,12 +12,13 @@
 
 use core::fmt::Write;
 
-use foundation::{address::LocalAddress, cause::Cause, name::Name};
+use foundation::{address::LocalAddress, cause::Cause, name::Name, supervision::MAXIMUM_WATCHERS};
 
 use super::{
     control_block::State,
     message_cleanup::{begin_actor_message_exit, finish_actor_message_cleanup},
     message_storage::MESSAGE_POOL,
+    supervision::announce_exit,
     table::with_control_block,
 };
 use crate::{
@@ -29,7 +30,7 @@ use crate::{
     error, information,
     memory::frame_allocator::with_frame_allocator,
     scheduling::{
-        core_local::{CORE_COUNT, NO_ACTOR, core_locals, current_core_local},
+        core_local::{CORE_COUNT, CoreLocal, NO_ACTOR, core_locals, current_core_local},
         scheduler::pick_next_after_finish,
     },
 };
@@ -258,6 +259,11 @@ fn reclaim_exiting_actor(address: LocalAddress) {
         actor.address_space_identifier = 0;
         actor.exit_cause = None;
         actor.dynamic_memory_page_count = 0;
+        actor.watchers = [None; MAXIMUM_WATCHERS];
+        actor.farewell_commitments = 0;
+        actor.child_count = 0;
+        actor.is_guardian = false;
+        actor.termination_request = None;
         actor.transition_to(State::Free);
     });
 }
@@ -273,6 +279,18 @@ fn reclaim_exiting_actor(address: LocalAddress) {
 #[must_use]
 pub fn end_current_actor(cause: Cause) -> Option<usize> {
     let core_local = current_core_local()?;
+    if !end_current_actor_without_dispatch(core_local, cause) {
+        return None;
+    }
+    Some(pick_next_after_finish(core_local))
+}
+
+/// Ends the actor running on this core, without choosing what runs next.
+///
+/// This is [`end_current_actor`] without its last step. The scheduler's dispatch loop uses it to
+/// end an actor that was asked to end and then keep looking for work in a loop, which is what
+/// keeps a cascade of terminations from recursing. Returns whether an actor was ended.
+pub fn end_current_actor_without_dispatch(core_local: &CoreLocal, cause: Cause) -> bool {
     let core_index = core_local.core_index();
 
     // The residency test has no intentional actor faults. A failed EL0
@@ -292,7 +310,7 @@ pub fn end_current_actor(cause: Cause) -> Option<usize> {
             EarlyConsole,
             "end_current_actor: core {core_index} has no current slot"
         );
-        return None;
+        return false;
     }
 
     let Ok(slot_number) = u32::try_from(slot_index) else {
@@ -300,7 +318,7 @@ pub fn end_current_actor(cause: Cause) -> Option<usize> {
             EarlyConsole,
             "end_current_actor: core {core_index} slot {slot_index} does not fit u32"
         );
-        return None;
+        return false;
     };
 
     let snapshot = with_control_block(slot_index, |actor| {
@@ -311,14 +329,14 @@ pub fn end_current_actor(cause: Cause) -> Option<usize> {
             EarlyConsole,
             "end_current_actor: core {core_index} invalid slot {slot_index}"
         );
-        return None;
+        return false;
     };
     if state != State::Running {
         error!(
             EarlyConsole,
             "end_current_actor: core {core_index} slot {slot_index} gen {generation} state {state:?} queued {queued} (expected Running)"
         );
-        return None;
+        return false;
     }
     let address = LocalAddress::new(slot_number, generation);
 
@@ -338,6 +356,10 @@ pub fn end_current_actor(cause: Cause) -> Option<usize> {
     });
 
     information!(EarlyConsole, "Actor {address} ended");
+
+    // Tell the watchers, the parent and the children before the slot is reclaimed, because
+    // reclaiming forgets all of them.
+    announce_exit(address, cause);
 
     deactivate_lower_half();
     core_local.set_current_slot_index(NO_ACTOR);
@@ -360,8 +382,7 @@ pub fn end_current_actor(cause: Cause) -> Option<usize> {
         let (_used, _capacity) = reclamation_stack_high_water_bytes(core_index);
     }
 
-    let next = pick_next_after_finish(core_local);
-    Some(next)
+    true
 }
 
 /// Why a kernel-requested termination of a parked actor was rejected.
@@ -432,6 +453,8 @@ fn terminate_waiting_actor_with_interrupts_masked(
     })
     .ok_or(WaitingTerminationError::InvalidAddress)?;
     marked_exiting?;
+
+    announce_exit(address, Cause::KernelTerminated);
 
     // The actor is no longer executing or on a run queue. Its kernel stack is
     // retained for slot reuse; only actor-owned mappings and messages are freed.

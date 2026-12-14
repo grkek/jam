@@ -12,7 +12,10 @@ use foundation::{
     actor::{Actor, Image},
     address::LocalAddress,
     configuration::Configuration,
+    farewell::FAREWELL_TAG,
     name::Name,
+    resource_budget::MAXIMUM_INBOX_MESSAGE_COUNT,
+    supervision::MAXIMUM_WATCHERS,
 };
 
 use super::control_block::{ControlBlock, State};
@@ -356,7 +359,16 @@ pub fn enqueue(actor: Actor<'_>) -> Result<LocalAddress, SpawnError> {
 
         invalidate_address_space_identifier(address_space_identifier);
 
-        control_block.inbox = Some(Inbox::new(address, inbox_byte_budget(&configuration)));
+        control_block.inbox = Some(
+            Inbox::new(address, inbox_byte_budget(&configuration))
+                .with_ordinary_limit(MAXIMUM_INBOX_MESSAGE_COUNT)
+                .with_priority_tag(FAREWELL_TAG),
+        );
+        control_block.watchers = [None; MAXIMUM_WATCHERS];
+        control_block.farewell_commitments = 0;
+        control_block.child_count = 0;
+        control_block.is_guardian = false;
+        control_block.termination_request = None;
         control_block.exit_cause = None;
         control_block.parent_address = parent_address;
         control_block.name = name;
