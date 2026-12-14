@@ -336,6 +336,12 @@ pub struct Inbox<Descriptor, Sender, const CAPACITY: usize> {
     active_lease: Option<LeaseKey>,
     wait_state: WaitState<Sender>,
     closed: bool,
+    /// How many messages ordinary senders may queue. Storage beyond this is headroom that only
+    /// [`Self::send_priority`] may use, so a message the kernel promised can always be admitted.
+    ordinary_limit: usize,
+    /// The tag of messages [`Self::send_priority`] is used for, if any. A wait that could be
+    /// satisfied by one is not refused just because ordinary messages no longer fit.
+    priority_tag: Option<Tag>,
 }
 
 impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sender, CAPACITY> {
@@ -353,7 +359,44 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
             active_lease: None,
             wait_state: WaitState::None,
             closed: false,
+            ordinary_limit: CAPACITY,
+            priority_tag: None,
         }
+    }
+
+    /// Declares the tag of the messages sent with [`Self::send_priority`], so that waiting for them
+    /// stays possible while the inbox is full for ordinary senders.
+    #[must_use]
+    pub fn with_priority_tag(mut self, tag: Tag) -> Self {
+        self.priority_tag = Some(tag);
+        self
+    }
+
+    /// Whether a wait for `selector` must be refused because nothing could ever satisfy it.
+    ///
+    /// Refusing beats parking forever. When the inbox is full for ordinary senders and nothing
+    /// queued matches, an ordinary message cannot arrive to end the wait. A priority message still
+    /// can, unless the storage itself is full, so a selector that could match one may wait.
+    fn wait_is_hopeless(&self, selector: &ReceiveSelector<Sender>) -> bool {
+        if self.message_count >= CAPACITY {
+            return true;
+        }
+        let ordinary_full = self.message_count >= self.ordinary_limit
+            || self.resident_bytes >= self.maximum_resident_bytes;
+        let priority_could_match = match (self.priority_tag, selector.tag) {
+            (Some(priority), Some(wanted)) => priority == wanted,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        ordinary_full && !priority_could_match
+    }
+
+    /// Limits ordinary senders to `limit` queued messages, keeping the rest of the storage as
+    /// headroom for [`Self::send_priority`]. A limit above the storage is the storage.
+    #[must_use]
+    pub fn with_ordinary_limit(mut self, limit: usize) -> Self {
+        self.ordinary_limit = limit.min(CAPACITY);
+        self
     }
 
     /// Number of accounted messages, including any actively leased message.
@@ -391,16 +434,38 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
         &mut self,
         envelope: Envelope<Descriptor, Sender>,
     ) -> Result<SendEffect, (SendError, Envelope<Descriptor, Sender>)> {
+        self.admit(envelope, self.ordinary_limit, true)
+    }
+
+    /// Admits a message the kernel promised to deliver, using the headroom ordinary senders
+    /// cannot. It still fails on a closed inbox or when even the headroom is gone, which the
+    /// callers' bookkeeping is designed to make impossible.
+    ///
+    /// The byte budget is not enforced, because a farewell must not be refused for being the
+    /// message that tipped a busy inbox over; the message still counts toward resident bytes.
+    pub fn send_priority(
+        &mut self,
+        envelope: Envelope<Descriptor, Sender>,
+    ) -> Result<SendEffect, (SendError, Envelope<Descriptor, Sender>)> {
+        self.admit(envelope, CAPACITY, false)
+    }
+
+    fn admit(
+        &mut self,
+        envelope: Envelope<Descriptor, Sender>,
+        message_limit: usize,
+        enforce_byte_budget: bool,
+    ) -> Result<SendEffect, (SendError, Envelope<Descriptor, Sender>)> {
         if self.closed {
             return Err((SendError::Closed, envelope));
         }
-        if self.message_count >= CAPACITY {
+        if self.message_count >= message_limit {
             return Err((SendError::Full, envelope));
         }
         let Some(next_total) = self.resident_bytes.checked_add(envelope.charge.bytes()) else {
             return Err((SendError::BudgetExceeded, envelope));
         };
-        if next_total > self.maximum_resident_bytes {
+        if enforce_byte_budget && next_total > self.maximum_resident_bytes {
             return Err((SendError::BudgetExceeded, envelope));
         }
         let Some(next_sequence) = self.next_message_sequence.checked_add(1) else {
@@ -432,6 +497,35 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
         self.message_count += 1;
         self.resident_bytes = next_total;
         Ok(effect)
+    }
+
+    /// How many queued messages satisfy `predicate`. A message leased for copy-out is not counted,
+    /// because it is about to leave.
+    pub fn count_matching(&self, predicate: impl Fn(&MessageMetadata<Sender>) -> bool) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| {
+                matches!(slot, Slot::Queued { envelope, .. } if predicate(&envelope.metadata))
+            })
+            .count()
+    }
+
+    /// Forces the wait the actor is in to end, as a matching message would.
+    ///
+    /// Used to get a parked or about-to-park actor to a scheduling point without sending it
+    /// anything. Returns [`SendEffect::Wake`] when the actor is parked and must be woken.
+    pub fn signal_wait(&mut self) -> SendEffect {
+        match self.wait_state {
+            WaitState::Armed { token, .. } => {
+                self.wait_state = WaitState::Signaled { token };
+                SendEffect::Enqueued
+            }
+            WaitState::Parked { token, .. } => {
+                self.wait_state = WaitState::WakeQueued { token };
+                SendEffect::Wake(token)
+            }
+            _ => SendEffect::Enqueued,
+        }
     }
 
     /// Returns a lease to the *oldest matching* envelope, or arms a wait.
@@ -501,7 +595,7 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
         }
         // If a selective receive skips all stored messages, never park when
         // full: the awaited message could not be admitted without draining.
-        if self.message_count == CAPACITY || self.resident_bytes >= self.maximum_resident_bytes {
+        if self.wait_is_hopeless(&selector) {
             return ReceiveResult::Saturated;
         }
         let Some(next_identifier) = self.next_wait_identifier.checked_add(1) else {
@@ -532,7 +626,7 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
         }) {
             return InboxWaitResult::Ready;
         }
-        if self.message_count == CAPACITY || self.resident_bytes >= self.maximum_resident_bytes {
+        if self.wait_is_hopeless(&selector) {
             return InboxWaitResult::Saturated;
         }
         let Some(next_identifier) = self.next_wait_identifier.checked_add(1) else {

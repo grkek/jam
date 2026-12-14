@@ -142,6 +142,9 @@ pub struct MessagePool<
     slots: [MessageSlot<Reference, MAX_PAYLOAD_BYTES, MAX_REFERENCES>; CAPACITY],
     allocated: usize,
     charged_bytes: usize,
+    /// Slots held back for messages the kernel has already promised, such as farewells. Ordinary
+    /// allocation must leave them free, and only [`Self::allocate_reserved`] may spend one.
+    reserved: usize,
 }
 
 impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX_REFERENCES: usize>
@@ -156,7 +159,30 @@ impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX
             slots: [const { MessageSlot::new() }; CAPACITY],
             allocated: 0,
             charged_bytes: 0,
+            reserved: 0,
         }
+    }
+
+    /// Holds back one slot for a message already promised. Returns whether one could be spared.
+    ///
+    /// Every successful call must end in exactly one of [`Self::allocate_reserved`] or
+    /// [`Self::unreserve`], or the slot is lost to ordinary traffic for good.
+    pub fn reserve(&mut self) -> bool {
+        if self.allocated.saturating_add(self.reserved) >= CAPACITY {
+            return false;
+        }
+        self.reserved += 1;
+        true
+    }
+
+    /// Gives back `count` held-back slots that will not be needed.
+    pub fn unreserve(&mut self, count: usize) {
+        self.reserved = self.reserved.saturating_sub(count);
+    }
+
+    /// Slots currently held back.
+    pub const fn reserved_count(&self) -> usize {
+        self.reserved
     }
 
     /// Returns the maximum number of simultaneously live messages.
@@ -205,6 +231,40 @@ impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX
         payload: &[u8],
         references: [Option<Reference>; MAX_REFERENCES],
     ) -> Result<(MessageHandle, MessageCharge), AllocationFailure<Reference, MAX_REFERENCES>> {
+        self.allocate_with::<Sender>(owner, payload, references, false)
+    }
+
+    /// Like [`Self::allocate`], spending a slot set aside by [`Self::reserve`].
+    ///
+    /// Fails only if nothing was reserved, which means the caller's accounting is wrong.
+    pub fn allocate_reserved<Sender>(
+        &mut self,
+        owner: LocalAddress,
+        payload: &[u8],
+        references: [Option<Reference>; MAX_REFERENCES],
+    ) -> Result<(MessageHandle, MessageCharge), AllocationFailure<Reference, MAX_REFERENCES>> {
+        self.allocate_with::<Sender>(owner, payload, references, true)
+    }
+
+    fn allocate_with<Sender>(
+        &mut self,
+        owner: LocalAddress,
+        payload: &[u8],
+        references: [Option<Reference>; MAX_REFERENCES],
+        spend_reservation: bool,
+    ) -> Result<(MessageHandle, MessageCharge), AllocationFailure<Reference, MAX_REFERENCES>> {
+        // Ordinary messages leave the reserved slots alone. A reserved one spends its own.
+        let room = if spend_reservation {
+            self.reserved > 0
+        } else {
+            self.allocated.saturating_add(self.reserved) < CAPACITY
+        };
+        if !room {
+            return Err(AllocationFailure {
+                error: PoolError::Exhausted,
+                references,
+            });
+        }
         if payload.len() > MAX_PAYLOAD_BYTES {
             return Err(AllocationFailure {
                 error: PoolError::PayloadTooLarge,
@@ -242,6 +302,9 @@ impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX
         slot.references = references;
         slot.occupied = true;
         self.allocated += 1;
+        if spend_reservation {
+            self.reserved -= 1;
+        }
         self.charged_bytes = new_charged_bytes;
         Ok((
             MessageHandle {
@@ -335,7 +398,10 @@ impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX
     /// Returns counts of occupied, available, and retired message slots.
     pub fn statistics(&self) -> PoolStatistics {
         let retired = self.slots.iter().filter(|slot| slot.retired).count();
-        let available = CAPACITY - self.allocated - retired;
+        let available = CAPACITY
+            .saturating_sub(self.allocated)
+            .saturating_sub(retired)
+            .saturating_sub(self.reserved);
         PoolStatistics {
             allocated: self.allocated,
             available,

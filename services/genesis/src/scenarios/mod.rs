@@ -8,6 +8,7 @@ mod lifecycle;
 mod pair;
 mod recovery;
 mod rpc;
+mod supervision;
 mod validate;
 
 use foundation::stress::Scenario;
@@ -48,5 +49,11 @@ pub fn run(assignment: &Assignment, record: &mut [u8]) {
         Scenario::TimeAndYield => clock::time_and_yield(),
         Scenario::HeapGrowth => heap::heap_growth(),
         Scenario::HeapBudget => heap::heap_budget(),
+        Scenario::SpinForever => supervision::spin_forever(),
+        Scenario::LifecycleWatch => supervision::lifecycle_watch(record),
+        Scenario::LifecycleTether => supervision::lifecycle_tether(record),
+        Scenario::LifecycleSubject => supervision::lifecycle_subject(assignment, record),
+        Scenario::TerminateIntruder => supervision::terminate_intruder(assignment),
+        Scenario::StewardDemo => supervision::steward_demo(record),
     }
 }

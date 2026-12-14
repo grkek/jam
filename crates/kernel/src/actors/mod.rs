@@ -9,4 +9,5 @@ pub mod message_cleanup;
 pub mod message_pool;
 pub mod message_storage;
 pub mod snapshot;
+pub mod supervision;
 pub mod table;

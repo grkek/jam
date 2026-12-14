@@ -51,7 +51,7 @@ const RACE_REPORT_INTERVAL: usize = 32;
 const CONTESTED_TERMINATION_DELAYS_MILLISECONDS: [u64; 8] = [0, 1, 2, 5, 10, 20, 35, 50];
 
 /// Stress-enabled Genesis ELF (the same binary used by the existing stress suite).
-static GENESIS_PROGRAM: &[u8] = include_bytes!(env!("GENESIS_ELF_PATH"));
+use crate::programs::GENESIS_PROGRAM;
 
 /// Sends one bootstrap assignment. Pool pressure is unexpected: the previous
 /// actor must have consumed its bootstrap before this function runs again.
