@@ -198,10 +198,10 @@ fn a_missing_factory_is_reported_not_ignored() {
 }
 
 #[test]
-fn a_hundred_thousand_strands_each_receive_a_message_and_finish() {
-    const COUNT: u32 = 100_000;
+fn a_million_strands_each_receive_a_message_and_finish() {
+    const COUNT: u32 = 1_000_000;
     let mut executor = Executor::new(ExecutorConfig {
-        strand_limit: 100_000,
+        strand_limit: 1_000_000,
         ..ExecutorConfig::default()
     });
     let finished = Rc::new(Cell::new(0_u32));
