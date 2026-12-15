@@ -10,8 +10,12 @@
 //! Runtime-level payload matching and scheduler park/wake transitions are
 //! outside this module's responsibility.
 
-use core::array;
+#[path = "inbox/queue.rs"]
+mod queue;
+
+use super::message_pool::MessageHandle;
 use foundation::{address::LocalAddress, tag::Tag};
+use queue::{Position, Queue};
 
 /// Charge computed by the kernel, including descriptor, retained payload, and
 /// any reference-accounting cost. The API prohibits zero-cost messages.
@@ -286,19 +290,6 @@ pub enum CancelResult<Descriptor, Sender> {
     Discard(Envelope<Descriptor, Sender>),
 }
 
-enum Slot<Descriptor, Sender> {
-    Vacant,
-    Queued {
-        sequence: u128,
-        envelope: Envelope<Descriptor, Sender>,
-    },
-    Leased {
-        sequence: u128,
-        identifier: u128,
-        charge_bytes: usize,
-    },
-}
-
 #[derive(Clone, Copy)]
 enum WaitState<Sender> {
     None,
@@ -318,23 +309,20 @@ enum WaitState<Sender> {
     },
 }
 
-/// `CAPACITY` is a message-count quota; `maximum_resident_bytes` is a separate
-/// byte quota. Storage and selection are O(CAPACITY), avoiding indexes that
-/// could themselves become inconsistent under termination or rollback.
-///
-/// All methods require EXCLUSIVE access protected by the actor control-block
-/// lock. This struct contains no synchronization primitives.
-pub struct Inbox<Descriptor, Sender, const CAPACITY: usize> {
+/// Capacity limits admission. Each live message supplies its own queue node.
+/// Append, lease completion, cancellation and draining one message are O(1).
+/// Selective receive visits only queued messages, in arrival order.
+pub struct Inbox<const CAPACITY: usize> {
     local_address: LocalAddress,
-    slots: [Slot<Descriptor, Sender>; CAPACITY],
+    queue: Queue,
     message_count: usize,
     resident_bytes: usize,
     maximum_resident_bytes: usize,
     next_message_sequence: u128,
     next_lease_identifier: u128,
     next_wait_identifier: u128,
-    active_lease: Option<LeaseKey>,
-    wait_state: WaitState<Sender>,
+    active_lease: Option<(LeaseKey, Position)>,
+    wait_state: WaitState<LocalAddress>,
     closed: bool,
     /// How many messages ordinary senders may queue. Storage beyond this is headroom that only
     /// [`Self::send_priority`] may use, so a message the kernel promised can always be admitted.
@@ -344,12 +332,13 @@ pub struct Inbox<Descriptor, Sender, const CAPACITY: usize> {
     priority_tag: Option<Tag>,
 }
 
-impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sender, CAPACITY> {
+impl<const CAPACITY: usize> Inbox<CAPACITY> {
     /// A reused actor slot must use its NEW generation, with a fresh inbox.
-    pub fn new(local_address: LocalAddress, maximum_resident_bytes: usize) -> Self {
+    #[must_use]
+    pub const fn new(local_address: LocalAddress, maximum_resident_bytes: usize) -> Self {
         Self {
             local_address,
-            slots: array::from_fn(|_| Slot::Vacant),
+            queue: Queue::EMPTY,
             message_count: 0,
             resident_bytes: 0,
             maximum_resident_bytes,
@@ -364,12 +353,27 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
         }
     }
 
-    /// Declares the tag of the messages sent with [`Self::send_priority`], so that waiting for them
-    /// stays possible while the inbox is full for ordinary senders.
-    #[must_use]
-    pub fn with_priority_tag(mut self, tag: Tag) -> Self {
-        self.priority_tag = Some(tag);
-        self
+    /// Binds a drained queue to its new owner.
+    /// Only the initial vacant inbox or a fully detached incarnation may be reused.
+    pub(super) fn reopen(
+        &mut self,
+        address: LocalAddress,
+        byte_budget: usize,
+        ordinary_limit: usize,
+        priority_tag: Tag,
+    ) {
+        assert!(self.message_count == 0 && self.active_lease.is_none());
+        assert_eq!(self.resident_bytes, 0);
+        assert!(self.queue.is_empty());
+        self.local_address = address;
+        self.maximum_resident_bytes = byte_budget;
+        self.next_message_sequence = 0;
+        self.next_lease_identifier = 0;
+        self.next_wait_identifier = 0;
+        self.wait_state = WaitState::None;
+        self.closed = false;
+        self.ordinary_limit = ordinary_limit.min(CAPACITY);
+        self.priority_tag = Some(priority_tag);
     }
 
     /// Whether a wait for `selector` must be refused because nothing could ever satisfy it.
@@ -377,7 +381,7 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
     /// Refusing beats parking forever. When the inbox is full for ordinary senders and nothing
     /// queued matches, an ordinary message cannot arrive to end the wait. A priority message still
     /// can, unless the storage itself is full, so a selector that could match one may wait.
-    fn wait_is_hopeless(&self, selector: &ReceiveSelector<Sender>) -> bool {
+    fn wait_is_hopeless(&self, selector: &ReceiveSelector<LocalAddress>) -> bool {
         if self.message_count >= CAPACITY {
             return true;
         }
@@ -389,14 +393,6 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
             (None, _) => false,
         };
         ordinary_full && !priority_could_match
-    }
-
-    /// Limits ordinary senders to `limit` queued messages, keeping the rest of the storage as
-    /// headroom for [`Self::send_priority`]. A limit above the storage is the storage.
-    #[must_use]
-    pub fn with_ordinary_limit(mut self, limit: usize) -> Self {
-        self.ordinary_limit = limit.min(CAPACITY);
-        self
     }
 
     /// Number of accounted messages, including any actively leased message.
@@ -432,8 +428,8 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
     /// returns the original envelope for exactly-once external cleanup.
     pub fn send(
         &mut self,
-        envelope: Envelope<Descriptor, Sender>,
-    ) -> Result<SendEffect, (SendError, Envelope<Descriptor, Sender>)> {
+        envelope: Envelope<MessageHandle, LocalAddress>,
+    ) -> Result<SendEffect, (SendError, Envelope<MessageHandle, LocalAddress>)> {
         self.admit(envelope, self.ordinary_limit, true)
     }
 
@@ -445,17 +441,17 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
     /// message that tipped a busy inbox over; the message still counts toward resident bytes.
     pub fn send_priority(
         &mut self,
-        envelope: Envelope<Descriptor, Sender>,
-    ) -> Result<SendEffect, (SendError, Envelope<Descriptor, Sender>)> {
+        envelope: Envelope<MessageHandle, LocalAddress>,
+    ) -> Result<SendEffect, (SendError, Envelope<MessageHandle, LocalAddress>)> {
         self.admit(envelope, CAPACITY, false)
     }
 
     fn admit(
         &mut self,
-        envelope: Envelope<Descriptor, Sender>,
+        envelope: Envelope<MessageHandle, LocalAddress>,
         message_limit: usize,
         enforce_byte_budget: bool,
-    ) -> Result<SendEffect, (SendError, Envelope<Descriptor, Sender>)> {
+    ) -> Result<SendEffect, (SendError, Envelope<MessageHandle, LocalAddress>)> {
         if self.closed {
             return Err((SendError::Closed, envelope));
         }
@@ -471,13 +467,8 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
         let Some(next_sequence) = self.next_message_sequence.checked_add(1) else {
             return Err((SendError::IdentifierExhausted, envelope));
         };
-        let Some(slot) = self
-            .slots
-            .iter_mut()
-            .find(|slot| matches!(slot, Slot::Vacant))
-        else {
-            return Err((SendError::Full, envelope));
-        };
+        // A unique live handle guarantees a vacant node, even for a reserved farewell.
+        assert_eq!(envelope.descriptor.owner(), self.local_address);
         let effect = match self.wait_state {
             WaitState::Armed { token, selector } if selector.matches(&envelope.metadata) => {
                 self.wait_state = WaitState::Signaled { token };
@@ -489,10 +480,7 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
             }
             _ => SendEffect::Enqueued,
         };
-        *slot = Slot::Queued {
-            sequence: self.next_message_sequence,
-            envelope,
-        };
+        self.queue.push(self.next_message_sequence, envelope);
         self.next_message_sequence = next_sequence;
         self.message_count += 1;
         self.resident_bytes = next_total;
@@ -501,12 +489,13 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
 
     /// How many queued messages satisfy `predicate`. A message leased for copy-out is not counted,
     /// because it is about to leave.
-    pub fn count_matching(&self, predicate: impl Fn(&MessageMetadata<Sender>) -> bool) -> usize {
-        self.slots
-            .iter()
-            .filter(|slot| {
-                matches!(slot, Slot::Queued { envelope, .. } if predicate(&envelope.metadata))
-            })
+    pub fn count_matching(
+        &self,
+        predicate: impl Fn(&MessageMetadata<LocalAddress>) -> bool,
+    ) -> usize {
+        self.queue
+            .entries()
+            .filter(|(_, _, metadata)| predicate(metadata))
             .count()
     }
 
@@ -532,8 +521,8 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
     /// `Armed` does not mean that the actor has actually been descheduled.
     pub fn receive_or_arm(
         &mut self,
-        selector: ReceiveSelector<Sender>,
-    ) -> ReceiveResult<Descriptor, Sender> {
+        selector: ReceiveSelector<LocalAddress>,
+    ) -> ReceiveResult<MessageHandle, LocalAddress> {
         self.receive_or_arm_after(selector, None)
     }
 
@@ -542,9 +531,9 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
     /// A cursor MUST come from this exact actor incarnation.
     pub fn receive_or_arm_after(
         &mut self,
-        selector: ReceiveSelector<Sender>,
+        selector: ReceiveSelector<LocalAddress>,
         after: Option<ReceiveCursor>,
-    ) -> ReceiveResult<Descriptor, Sender> {
+    ) -> ReceiveResult<MessageHandle, LocalAddress> {
         if self.closed {
             return ReceiveResult::Closed;
         }
@@ -556,36 +545,20 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
                 return ReceiveResult::InvalidCursor;
             }
         }
-        let mut earliest: Option<(usize, u128)> = None;
-        for (index, slot) in self.slots.iter().enumerate() {
-            if let Slot::Queued { sequence, envelope } = slot {
-                if after.is_none_or(|cursor| *sequence > cursor.sequence)
-                    && selector.matches(&envelope.metadata)
-                    && earliest.is_none_or(|(_, prior)| *sequence < prior)
-                {
-                    earliest = Some((index, *sequence));
-                }
-            }
-        }
-        if let Some((slot_index, sequence)) = earliest {
+        if let Some((position, sequence)) = self
+            .queue
+            .find(&selector, after.map(|cursor| cursor.sequence))
+        {
             let Some(next_identifier) = self.next_lease_identifier.checked_add(1) else {
                 return ReceiveResult::IdentifierExhausted;
             };
-            let slot = &mut self.slots[slot_index];
-            let Slot::Queued { envelope, .. } = core::mem::replace(slot, Slot::Vacant) else {
-                unreachable!("selected an occupied slot under actor lock");
-            };
+            let envelope = self.queue.remove(position);
             let key = LeaseKey {
                 local_address: self.local_address,
-                slot_index,
+                slot_index: envelope.descriptor.slot_index(),
                 identifier: self.next_lease_identifier,
             };
-            *slot = Slot::Leased {
-                sequence,
-                identifier: key.identifier,
-                charge_bytes: envelope.charge.bytes(),
-            };
-            self.active_lease = Some(key);
+            self.active_lease = Some((key, position));
             self.next_lease_identifier = next_identifier;
             return ReceiveResult::Leased(ReceiveLease {
                 key,
@@ -613,17 +586,14 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
     /// Checks for a matching message or registers a wait without taking a lease.
     ///
     /// The caller must hold the actor lock through the subsequent park decision.
-    pub fn await_matching(&mut self, selector: ReceiveSelector<Sender>) -> InboxWaitResult {
+    pub fn await_matching(&mut self, selector: ReceiveSelector<LocalAddress>) -> InboxWaitResult {
         if self.closed {
             return InboxWaitResult::Closed;
         }
         if self.active_lease.is_some() || !matches!(self.wait_state, WaitState::None) {
             return InboxWaitResult::Busy;
         }
-        if self.slots.iter().any(|slot| {
-            matches!(slot,
-            Slot::Queued { envelope, .. } if selector.matches(&envelope.metadata))
-        }) {
+        if self.queue.find(&selector, None).is_some() {
             return InboxWaitResult::Ready;
         }
         if self.wait_is_hopeless(&selector) {
@@ -696,13 +666,15 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
     /// the actor lock. Caller must have successfully copied to EL0 first.
     pub fn complete_receive(
         &mut self,
-        lease: ReceiveLease<Descriptor, Sender>,
-    ) -> Result<CompleteResult<Descriptor, Sender>, (ReceiveError, ReceiveLease<Descriptor, Sender>)>
-    {
-        if !self.valid_lease(&lease) {
+        lease: ReceiveLease<MessageHandle, LocalAddress>,
+    ) -> Result<
+        CompleteResult<MessageHandle, LocalAddress>,
+        (ReceiveError, ReceiveLease<MessageHandle, LocalAddress>),
+    > {
+        if self.lease_position(&lease).is_none() {
             return Err((ReceiveError::InvalidLease, lease));
         }
-        self.release_lease_slot(lease.key, lease.envelope.charge.bytes());
+        self.release_lease(lease.envelope.charge.bytes());
         if self.closed {
             Ok(CompleteResult::Discard(lease.envelope))
         } else {
@@ -714,25 +686,19 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
     /// still exists, otherwise discard and release the envelope externally.
     pub fn cancel_receive(
         &mut self,
-        lease: ReceiveLease<Descriptor, Sender>,
-    ) -> Result<CancelResult<Descriptor, Sender>, (ReceiveError, ReceiveLease<Descriptor, Sender>)>
-    {
-        if !self.valid_lease(&lease) {
+        lease: ReceiveLease<MessageHandle, LocalAddress>,
+    ) -> Result<
+        CancelResult<MessageHandle, LocalAddress>,
+        (ReceiveError, ReceiveLease<MessageHandle, LocalAddress>),
+    > {
+        let Some(position) = self.lease_position(&lease) else {
             return Err((ReceiveError::InvalidLease, lease));
-        }
-        let slot_index = lease.key.slot_index;
+        };
         if self.closed {
-            self.release_lease_slot(lease.key, lease.envelope.charge.bytes());
+            self.release_lease(lease.envelope.charge.bytes());
             Ok(CancelResult::Discard(lease.envelope))
         } else {
-            let sequence = match &self.slots[slot_index] {
-                Slot::Leased { sequence, .. } => *sequence,
-                _ => unreachable!("lease was validated under the actor lock"),
-            };
-            self.slots[slot_index] = Slot::Queued {
-                sequence,
-                envelope: lease.envelope,
-            };
+            self.queue.restore(position, lease.sequence, lease.envelope);
             self.active_lease = None;
             Ok(CancelResult::Restored)
         }
@@ -741,48 +707,39 @@ impl<Descriptor, Sender: Copy + Eq, const CAPACITY: usize> Inbox<Descriptor, Sen
     /// Makes inbox non-deliverable and cancels wait tokens. The caller MUST
     /// drain it and dispose of all returned envelopes outside the slot lock.
     pub fn close(&mut self) {
+        // A live copy-out still owns its handle and charge until completion or cancellation.
         self.closed = true;
-        self.active_lease = None;
         self.wait_state = WaitState::None;
     }
 
     /// Pull one queued envelope after `close`. The caller drops/returns refs
     /// outside the actor lock, then repeats. Leased envelopes must resolve
     /// before the table slot or `local_address` space is recycled.
-    pub fn drain_closed(&mut self) -> Option<Envelope<Descriptor, Sender>> {
+    pub fn drain_closed(&mut self) -> Option<Envelope<MessageHandle, LocalAddress>> {
         if !self.closed {
             return None;
         }
-        let mut earliest: Option<(usize, u128)> = None;
-        for (index, slot) in self.slots.iter().enumerate() {
-            if let Slot::Queued { sequence, .. } = slot {
-                if earliest.is_none_or(|(_, prior)| *sequence < prior) {
-                    earliest = Some((index, *sequence));
-                }
-            }
-        }
-        let (index, _) = earliest?;
-        let Slot::Queued { envelope, .. } =
-            core::mem::replace(&mut self.slots[index], Slot::Vacant)
-        else {
-            unreachable!("selected queued slot")
-        };
+        let envelope = self.queue.pop()?;
         self.message_count -= 1;
         self.resident_bytes -= envelope.charge.bytes();
         Some(envelope)
     }
 
-    fn valid_lease(&self, lease: &ReceiveLease<Descriptor, Sender>) -> bool {
-        if self.active_lease != Some(lease.key) || lease.key.local_address != self.local_address {
-            return false;
-        }
-        matches!(self.slots.get(lease.key.slot_index), Some(Slot::Leased {
-            identifier, charge_bytes, ..
-        }) if *identifier == lease.key.identifier && *charge_bytes == lease.envelope.charge.bytes())
+    fn lease_position(
+        &self,
+        lease: &ReceiveLease<MessageHandle, LocalAddress>,
+    ) -> Option<Position> {
+        // The lease exclusively owns the handle. No descriptor can be reused until
+        // that handle is returned to the payload pool outside the actor lock.
+        let (key, position) = self.active_lease?;
+        (key == lease.key
+            && key.local_address == self.local_address
+            && key.slot_index == lease.envelope.descriptor.slot_index()
+            && lease.envelope.descriptor.owner() == self.local_address)
+            .then_some(position)
     }
 
-    fn release_lease_slot(&mut self, key: LeaseKey, charge_bytes: usize) {
-        self.slots[key.slot_index] = Slot::Vacant;
+    fn release_lease(&mut self, charge_bytes: usize) {
         self.active_lease = None;
         self.message_count -= 1;
         self.resident_bytes -= charge_bytes;

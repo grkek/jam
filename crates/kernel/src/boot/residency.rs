@@ -88,6 +88,10 @@ fn is_parked_after_bootstrap(address: LocalAddress) -> bool {
             && !actor.queued
             && actor.address_space.is_some()
             && actor
+                .kernel_stack
+                .as_ref()
+                .is_some_and(|stack| stack.contains_frame(actor.saved_frame_address))
+            && actor
                 .inbox
                 .as_ref()
                 .is_some_and(|inbox| inbox.message_count() == 0)
@@ -141,6 +145,10 @@ fn verify_actor_table() {
             State::Waiting => Some(
                 !actor.queued
                     && actor.address_space.is_some()
+                    && actor
+                        .kernel_stack
+                        .as_ref()
+                        .is_some_and(|stack| stack.contains_frame(actor.saved_frame_address))
                     && actor
                         .inbox
                         .as_ref()
@@ -230,6 +238,7 @@ fn reclaim_resident_population(baseline_free_frame_count: usize) {
                 && !actor.queued
                 && actor.inbox.is_none()
                 && actor.address_space.is_none()
+                && actor.kernel_stack.is_none()
                 && actor.configuration.is_none()
                 && actor.parent_address.is_none()
                 && actor.saved_frame_address == 0
@@ -356,6 +365,7 @@ fn await_recycled(address: LocalAddress) {
                 && !actor.queued
                 && actor.inbox.is_none()
                 && actor.address_space.is_none()
+                && actor.kernel_stack.is_none()
         })
         .unwrap_or(false);
         if recycled {

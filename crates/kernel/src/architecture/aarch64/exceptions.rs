@@ -447,14 +447,19 @@ pub extern "C" fn exception_handler(trap_frame: *mut TrapFrame) -> *mut TrapFram
     // Any other synchronous exception from EL0 is that actor's own fault. End the actor, not
     // the machine.
     if frame.vector_index == LOWER_AARCH64_SYNCHRONOUS_VECTOR_INDEX {
-        return checked_return(end_faulting_actor(frame, exception_class));
+        // End the borrow of the old trap frame before its stack can be reclaimed.
+        report_actor_fault(frame, exception_class);
+        return match lifecycle::end_current_actor(Cause::Faulted) {
+            Some(next_frame) => checked_return(next_frame as *mut TrapFrame),
+            None => report_fault_and_halt(frame),
+        };
     }
 
     report_fault_and_halt(frame)
 }
 
-/// Reports a fault taken at EL0 and ends the actor that caused it.
-fn end_faulting_actor(frame: &TrapFrame, exception_class: u64) -> *mut TrapFrame {
+/// Reports a fault while the actor still owns its trap frame.
+fn report_actor_fault(frame: &TrapFrame, exception_class: u64) {
     let core = current_core_local()
         .map(|core_local| core_local.core_index())
         .unwrap_or(usize::MAX);
@@ -478,11 +483,6 @@ fn end_faulting_actor(frame: &TrapFrame, exception_class: u64) -> *mut TrapFrame
             frame.exception_link_register,
             frame.exception_syndrome_register
         );
-    }
-
-    match lifecycle::end_current_actor(Cause::Faulted) {
-        Some(next_frame) => next_frame as *mut TrapFrame,
-        None => report_fault_and_halt(frame),
     }
 }
 

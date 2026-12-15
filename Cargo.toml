@@ -5,6 +5,7 @@ members = [
     "crates/kernel",
     "crates/runtime",
     "crates/strand",
+    "tests/host",
     "services/genesis",
     "services/registry",
     "services/observatory",
@@ -15,7 +16,7 @@ members = [
 exclude = [
     "tools/xtask"
 ]
-default-members = ["crates/foundation", "crates/strand"]
+default-members = ["crates/foundation", "crates/strand", "tests/host"]
 
 [workspace.package]
 version = "0.1.0"

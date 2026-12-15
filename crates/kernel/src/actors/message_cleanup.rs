@@ -341,24 +341,22 @@ pub fn reclaim_all_closed_messages<
 /// Returns [`CleanupError`] for invalid identity, unexpected actor state, or
 /// missing inbox state. The check and removal occur under the same actor lock.
 pub fn detach_reclaimed_inbox(actor_address: LocalAddress) -> Result<bool, CleanupError> {
-    let detached = with_actor(actor_address, |control_block| {
+    with_actor(actor_address, |control_block| {
         if control_block.state != State::Exiting {
             return Err(CleanupError::NotExiting);
         }
 
         let Some(inbox) = control_block.inbox.as_ref() else {
-            return Ok((control_block.pending_message_releases == 0, None)); // already detached
+            return Ok(control_block.pending_message_releases == 0); // already detached
         };
 
         if control_block.pending_message_releases != 0 || !inbox.can_recycle() {
-            return Ok((false, None));
+            return Ok(false);
         }
 
-        Ok((true, control_block.inbox.take()))
-    })?;
-
-    drop(detached.1);
-    Ok(detached.0)
+        control_block.inbox.detach();
+        Ok(true)
+    })
 }
 
 /// Drains all queued messages and detaches the inbox when cleanup is complete.

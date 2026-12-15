@@ -31,7 +31,7 @@ pub(crate) unsafe fn invoke(number: u64, arguments: [u64; 6]) -> (u64, u64) {
     (status, value)
 }
 
-/// Host builds cannot issue JAM's AArch64 supervisor calls.
+/// Host builds cannot issue JAM's `AArch64` supervisor calls.
 ///
 /// # Safety
 /// Same pointer contract as the target implementation; no pointers are used here.

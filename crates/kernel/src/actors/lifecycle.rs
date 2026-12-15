@@ -203,42 +203,52 @@ fn reclaim_exiting_actor(address: LocalAddress) {
         {
             return None;
         }
-        Some((actor.address_space.take(), actor.address_space_identifier))
+        // Keep both owners in the slot if either is unexpectedly absent.
+        actor.address_space.as_ref()?;
+        actor.kernel_stack.as_ref()?;
+        let saved_frame = core::mem::take(&mut actor.saved_frame_address);
+        Some((
+            actor.address_space.take()?,
+            actor.kernel_stack.take()?,
+            actor.address_space_identifier,
+            saved_frame,
+        ))
     })
     .flatten();
 
-    let Some((address_space, address_space_identifier)) = detached else {
+    let Some((address_space, kernel_stack, address_space_identifier, saved_frame)) = detached
+    else {
         return;
     };
 
-    // The dying actor has already been descheduled and TTBR0 deactivated.
-    // Invalidating its ASID before frame reuse prevents stale cached mappings.
+    // Both vectors switch to a permanent interrupt stack before entering Rust.
+    // Self-exit reclaims here on the per-core reclamation stack. Termination of
+    // a parked actor has separately verified that no core is using its stack.
     invalidate_address_space_identifier(address_space_identifier);
-
-    if let Some(address_space) = address_space {
-        // Keep ownership in an Option so an unavailable frame allocator
-        // does not accidentally drop the actor's address-space descriptor.
-        let mut outstanding_address_space = Some(address_space);
-        let released = with_frame_allocator(|allocator| {
-            if let Some(address_space) = outstanding_address_space.take() {
-                let _ = address_space.destroy(allocator);
+    let mut outstanding = Some((address_space, kernel_stack));
+    let released = with_frame_allocator(|allocator| {
+        if let Some((space, stack)) = outstanding.take() {
+            space.destroy(allocator);
+            stack.release(allocator);
+        }
+    });
+    if released.is_none() {
+        let _ = with_control_block(slot_index, |actor| {
+            if actor.state == State::Exiting
+                && actor.generation_counter == address.generation_counter()
+            {
+                if let Some((space, stack)) = outstanding {
+                    actor.address_space = Some(space);
+                    actor.kernel_stack = Some(stack);
+                    actor.saved_frame_address = saved_frame;
+                }
             }
         });
-        if released.is_none() {
-            let _ = with_control_block(slot_index, |actor| {
-                if actor.state == State::Exiting
-                    && actor.generation_counter == address.generation_counter()
-                    && actor.address_space.is_none()
-                {
-                    actor.address_space = outstanding_address_space.take();
-                }
-            });
-            let _ = information!(
-                EarlyConsole,
-                "Actor {address}: allocator unavailable during exit"
-            );
-            return;
-        }
+        information!(
+            EarlyConsole,
+            "Actor {address}: allocator unavailable during exit"
+        );
+        return;
     }
 
     let _ = with_control_block(slot_index, |actor| {
@@ -261,6 +271,8 @@ fn reclaim_exiting_actor(address: LocalAddress) {
         actor.dynamic_memory_page_count = 0;
         actor.watchers = [None; MAXIMUM_WATCHERS];
         actor.farewell_commitments = 0;
+        // Senders with an old address will release their own payloads on generation mismatch.
+        actor.farewells_in_flight = 0;
         actor.child_count = 0;
         actor.is_guardian = false;
         actor.termination_request = None;
@@ -456,8 +468,7 @@ fn terminate_waiting_actor_with_interrupts_masked(
 
     announce_exit(address, Cause::KernelTerminated);
 
-    // The actor is no longer executing or on a run queue. Its kernel stack is
-    // retained for slot reuse; only actor-owned mappings and messages are freed.
+    // The parked actor cannot resume. Reclaim its stack along with its mappings and messages.
     reclaim_exiting_actor(address);
 
     let recycled = with_control_block(slot_index, |actor| {

@@ -99,7 +99,9 @@ impl CoreLocal {
 
     /// Actors waiting to run on this core.
     #[must_use]
-    pub const fn queue(&self) -> &SpinLock<Queue> {
+    pub fn queue(&self) -> &SpinLock<Queue> {
+        #[cfg(feature = "benchmark")]
+        crate::boot::benchmark::probe_queue(self.queue.observed_busy());
         &self.queue
     }
 

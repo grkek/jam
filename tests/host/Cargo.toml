@@ -1,0 +1,45 @@
+[package]
+name = "kernel-host-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The shared inbox test compiles the kernel spin lock directly.
+benchmark = []
+remote = []
+
+[dependencies]
+foundation.workspace = true
+runtime.workspace = true
+distribution = { path = "../../services/distribution" }
+virtio_network = { path = "../../services/drivers/virtio_network" }
+
+[[test]]
+name = "shared_inbox"
+path = "shared_inbox.rs"
+
+[[test]]
+name = "registry"
+path = "registry.rs"
+
+[[test]]
+name = "routing"
+path = "routing.rs"
+
+[[test]]
+name = "discovery"
+path = "discovery.rs"
+
+[[test]]
+name = "ethernet"
+path = "ethernet.rs"
+
+[[test]]
+name = "remote"
+path = "remote.rs"
+
+[[test]]
+name = "swim"
+path = "swim.rs"

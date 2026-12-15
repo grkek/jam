@@ -344,6 +344,7 @@ fn verify_final_actor_table() {
                 && !actor.queued
                 && actor.inbox.is_none()
                 && actor.address_space.is_none()
+                && actor.kernel_stack.is_none()
                 && actor.configuration.is_none()
                 && actor.parent_address.is_none()
                 && actor.saved_frame_address == 0

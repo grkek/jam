@@ -11,6 +11,7 @@ extern crate std;
 pub mod actor;
 pub mod address;
 pub mod autopsy;
+pub mod benchmark;
 pub mod cause;
 pub mod configuration;
 pub mod device_tree;
@@ -38,3 +39,4 @@ mod wire_bytes;
 pub mod messaging;
 
 pub mod observation;
+pub mod userland;

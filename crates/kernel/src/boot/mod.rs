@@ -9,3 +9,6 @@ pub mod residency;
 
 #[cfg(all(feature = "stress", not(feature = "residency")))]
 pub mod stress;
+
+#[cfg(feature = "benchmark")]
+pub(crate) mod benchmark;

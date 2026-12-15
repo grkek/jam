@@ -1,7 +1,7 @@
 //! The table of every actor on this node.
 //!
 //! The table is built at boot from physical frames, so its size follows the machine's memory.
-//! Each chunk is one frame of control blocks; a paged directory points at the chunks.
+//! A paged directory points at chunks of one or more adjacent physical frames.
 //!
 //! Actors are started with [`enqueue`], which takes a description of the actor, picks the slot
 //! and returns the actor's address.
@@ -12,15 +12,13 @@ use foundation::{
     actor::{Actor, Image},
     address::LocalAddress,
     configuration::Configuration,
-    farewell::FAREWELL_TAG,
     name::Name,
-    resource_budget::MAXIMUM_INBOX_MESSAGE_COUNT,
     supervision::MAXIMUM_WATCHERS,
 };
 
 use super::control_block::{ControlBlock, State};
 use crate::{
-    actors::{divider::system_limit, inbox::Inbox},
+    actors::divider::system_limit,
     architecture::aarch64::{
         early_console::EarlyConsole, memory_management_unit::invalidate_address_space_identifier,
     },
@@ -29,7 +27,7 @@ use crate::{
         address_space::AddressSpace,
         address_translation::physical_to_virtual,
         frame_allocator::{FrameAllocator, with_frame_allocator},
-        kernel_stack::{prepare_first_frame, prepare_first_user_frame},
+        kernel_stack::KernelStack,
         paged_directory::{DirectoryError, PagedDirectory},
         private_page::{PRIVATE_VALUE_STRIDE, build_address_space_with_private_page},
         user_memory::UserMapError,
@@ -78,10 +76,8 @@ pub enum TableError {
     Empty,
     /// The chunk directory could not be built.
     Directory(DirectoryError),
-    /// The physical frame allocator ran out of frames.
-    OutOfFrames,
-    /// The frame allocator did not hand out adjacent frames for a chunk.
-    FramesNotContiguous,
+    /// No free run is large enough for one actor-table chunk.
+    NoContiguousChunk,
 }
 
 /// Why an actor could not be spawned.
@@ -101,27 +97,6 @@ pub enum SpawnError {
     SchedulerRejected,
 }
 
-/// Takes the frames of one chunk and returns the address of the first.
-///
-/// Boot runs before the allocator is fragmented, so consecutive allocations are expected to
-/// be adjacent. The check turns a violated assumption into a boot error instead of corruption.
-fn allocate_chunk_frames(frame_allocator: &mut FrameAllocator) -> Result<usize, TableError> {
-    let first_frame = frame_allocator
-        .allocate_frame()
-        .ok_or(TableError::OutOfFrames)?;
-
-    for frame_offset in 1..FRAMES_PER_CHUNK {
-        let frame = frame_allocator
-            .allocate_frame()
-            .ok_or(TableError::OutOfFrames)?;
-        if frame != first_frame + frame_offset * FRAME_BYTE_COUNT {
-            return Err(TableError::FramesNotContiguous);
-        }
-    }
-
-    Ok(first_frame)
-}
-
 /// Builds the actor table with `slot_count` free slots and returns how many frames it took.
 ///
 /// Call once at boot, while the caller still owns the frame allocator and before the first spawn.
@@ -135,6 +110,9 @@ pub fn initialise_actor_table(
     frame_allocator: &mut FrameAllocator,
     slot_count: usize,
 ) -> Result<usize, TableError> {
+    // A private, never-locked template avoids a stack temporary of the control block.
+    static EMPTY_SLOT: Slot = SpinLock::new(ControlBlock::EMPTY);
+
     if SLOT_COUNT.load(Ordering::Acquire) != 0 {
         return Err(TableError::AlreadyInitialised);
     }
@@ -148,14 +126,22 @@ pub fn initialise_actor_table(
         .map_err(TableError::Directory)?;
 
     for chunk_index in 0..chunk_count {
-        let frame_address = allocate_chunk_frames(frame_allocator)?;
+        let frame_address = frame_allocator
+            .allocate_contiguous_frames(FRAMES_PER_CHUNK)
+            .ok_or(TableError::NoContiguousChunk)?;
         let chunk = physical_to_virtual(frame_address) as *mut Slot;
 
         // The last chunk may be partly unused; the unused slots are never reached.
         for offset in 0..SLOTS_PER_CHUNK {
             // SAFETY: The frames are exclusively owned here, adjacent, large enough for
             // SLOTS_PER_CHUNK slots, and aligned for a slot (checked above).
-            unsafe { chunk.add(offset).write(SpinLock::new(ControlBlock::EMPTY)) };
+            // The source never changes, is disjoint from these fresh frames and owns no
+            // resources. Each copy starts with an independent unlocked lock and vacant slots.
+            unsafe {
+                chunk
+                    .add(offset)
+                    .copy_from_nonoverlapping(&raw const EMPTY_SLOT, 1);
+            }
         }
 
         CHUNK_DIRECTORY.set(chunk_index, chunk as usize);
@@ -323,6 +309,7 @@ pub fn enqueue(actor: Actor<'_>) -> Result<LocalAddress, SpawnError> {
         };
 
         assert!(control_block.inbox.is_none() && control_block.address_space.is_none());
+        assert!(control_block.kernel_stack.is_none());
         assert!(!control_block.queued && control_block.pending_message_releases == 0);
 
         let prepared = match build_image(&image, slot_index as u64 * PRIVATE_VALUE_STRIDE) {
@@ -338,32 +325,26 @@ pub fn enqueue(actor: Actor<'_>) -> Result<LocalAddress, SpawnError> {
         };
 
         // From here on every path either returns or consumes `prepared.address_space`.
-        let frame_address = match prepared.user_stack_top {
-            Some(stack_top) => {
-                prepare_first_user_frame(slot_index, prepared.entry_point, stack_top)
-            }
-            None => prepare_first_frame(slot_index, prepared.entry_point),
-        };
-        let Some(frame_address) = frame_address else {
+        let Some(mut kernel_stack) = with_frame_allocator(KernelStack::allocate).flatten() else {
             drop(control_block);
             discard(prepared.address_space);
             error!(
                 EarlyConsole,
-                "Actor creation failed in slot {slot_index}: initial frame unavailable"
+                "Actor creation failed in slot {slot_index}: no contiguous kernel stack available"
             );
             return Err(SpawnError::StackUnavailable);
         };
+
+        let frame_address = kernel_stack.prepare(prepared.entry_point, prepared.user_stack_top);
 
         // Identifies this exact incarnation of the slot.
         let address = LocalAddress::new(slot_number, control_block.generation_counter);
 
         invalidate_address_space_identifier(address_space_identifier);
 
-        control_block.inbox = Some(
-            Inbox::new(address, inbox_byte_budget(&configuration))
-                .with_ordinary_limit(MAXIMUM_INBOX_MESSAGE_COUNT)
-                .with_priority_tag(FAREWELL_TAG),
-        );
+        control_block
+            .inbox
+            .attach(address, inbox_byte_budget(&configuration));
         control_block.watchers = [None; MAXIMUM_WATCHERS];
         control_block.farewell_commitments = 0;
         control_block.child_count = 0;
@@ -373,6 +354,7 @@ pub fn enqueue(actor: Actor<'_>) -> Result<LocalAddress, SpawnError> {
         control_block.parent_address = parent_address;
         control_block.name = name;
         control_block.configuration = Some(configuration);
+        control_block.kernel_stack = Some(kernel_stack);
         control_block.saved_frame_address = frame_address;
         control_block.address_space = Some(prepared.address_space);
         control_block.address_space_identifier = address_space_identifier;
@@ -389,17 +371,29 @@ pub fn enqueue(actor: Actor<'_>) -> Result<LocalAddress, SpawnError> {
 
         // Roll back, so the actor does not sit `Runnable` in no queue forever.
         let mut control_block = slot.lock();
-        control_block.inbox = None;
+        control_block.inbox.detach();
         control_block.configuration = None;
         control_block.parent_address = None;
         control_block.name = Name::UNNAMED;
         control_block.saved_frame_address = 0;
         control_block.address_space_identifier = 0;
-        if let Some(address_space) = control_block.address_space.take() {
-            drop(control_block);
-            discard(address_space);
-            control_block = slot.lock();
-        }
+        // No queue accepted this actor. Its first frame was never dispatched.
+        let address_space = control_block.address_space.take();
+        let kernel_stack = control_block.kernel_stack.take();
+        drop(control_block);
+        let released = with_frame_allocator(|frames| {
+            if let Some(stack) = kernel_stack {
+                stack.release(frames);
+            }
+            if let Some(space) = address_space {
+                space.destroy(frames);
+            }
+        });
+        assert!(
+            released.is_some(),
+            "allocator missing during spawn rollback"
+        );
+        let mut control_block = slot.lock();
         // The address was never handed out, but bumping keeps "a reused slot is a new actor" true.
         control_block.generation_counter = control_block.generation_counter.wrapping_add(1);
         control_block.transition_to(State::Free);

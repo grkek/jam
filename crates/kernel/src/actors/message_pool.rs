@@ -12,6 +12,10 @@ use foundation::address::LocalAddress;
 
 use super::inbox::{Envelope, MessageCharge};
 
+/// Payloads up to one word travel inside the unique descriptor. A pool slot
+/// still owns the generation, charge and any attached references.
+pub const INLINE_BYTES: usize = 8;
+
 /// Opaque, single-ownership reference to one live kernel message allocation.
 ///
 /// Handles are intentionally neither `Copy` nor `Clone`. They are generation
@@ -19,20 +23,36 @@ use super::inbox::{Envelope, MessageCharge};
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "release the message through its owning pool"]
 pub struct MessageHandle {
-    slot_index: usize,
+    slot_index: u32,
+    length: u32,
+    inline: [u8; INLINE_BYTES],
     generation: u64,
     owner: LocalAddress,
 }
 
 impl MessageHandle {
     /// Returns the actor incarnation that owns this message allocation.
+    #[must_use]
     pub const fn owner(&self) -> LocalAddress {
         self.owner
     }
 
-    /// Returns the message's pool slot, for debugging and diagnostics only.
+    /// Identifies the matching inbox node while this unique handle owns the pool slot.
+    #[must_use]
     pub const fn slot_index(&self) -> usize {
-        self.slot_index
+        self.slot_index as usize
+    }
+
+    /// The immutable length travels with the handle for the lifetime of the lease.
+    #[must_use]
+    pub const fn length(&self) -> usize {
+        self.length as usize
+    }
+
+    /// Borrow the complete small payload without taking the shared pool lock.
+    #[must_use]
+    pub fn inline_payload(&self) -> Option<&[u8]> {
+        self.inline.get(..self.length())
     }
 }
 
@@ -71,7 +91,7 @@ pub struct AllocationFailure<Reference, const MAX_REFERENCES: usize> {
 /// Resources returned when a live message is released successfully.
 ///
 /// The references must be decremented/released outside all kernel actor and
-/// pool locks. `payload_length` is informational; payload bytes are zeroed.
+/// pool locks. `payload_length` is informational; out-of-line payload bytes are zeroed.
 #[derive(Debug)]
 #[must_use]
 pub struct ReleasedMessage<Reference, const MAX_REFERENCES: usize> {
@@ -100,7 +120,6 @@ struct MessageSlot<Reference, const MAX_PAYLOAD_BYTES: usize, const MAX_REFERENC
     occupied: bool,
     retired: bool,
     owner: Option<LocalAddress>,
-    payload_length: usize,
     charge_bytes: usize,
     payload: [u8; MAX_PAYLOAD_BYTES],
     references: [Option<Reference>; MAX_REFERENCES],
@@ -116,7 +135,6 @@ impl<Reference, const MAX_PAYLOAD_BYTES: usize, const MAX_REFERENCES: usize>
             occupied: false,
             retired: false,
             owner: None,
-            payload_length: 0,
             charge_bytes: 0,
             payload: [0; MAX_PAYLOAD_BYTES],
             references: [const { None }; MAX_REFERENCES],
@@ -140,6 +158,10 @@ pub struct MessagePool<
     const MAX_REFERENCES: usize,
 > {
     slots: [MessageSlot<Reference, MAX_PAYLOAD_BYTES, MAX_REFERENCES>; CAPACITY],
+    // Recycle released indices before advancing into untouched storage.
+    recycled: [u32; CAPACITY],
+    recycled_count: usize,
+    next_unused: usize,
     allocated: usize,
     charged_bytes: usize,
     /// Slots held back for messages the kernel has already promised, such as farewells. Ordinary
@@ -155,8 +177,12 @@ impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX
     /// The const constructor allows placement into static `.bss`/`.data`.
     /// Prefer static placement for large capacities to avoid stack exhaustion.
     pub const fn new() -> Self {
+        assert!(CAPACITY <= u32::MAX as usize);
         Self {
             slots: [const { MessageSlot::new() }; CAPACITY],
+            recycled: [0; CAPACITY],
+            recycled_count: 0,
+            next_unused: 0,
             allocated: 0,
             charged_bytes: 0,
             reserved: 0,
@@ -283,20 +309,44 @@ impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX
                 references,
             });
         };
-        let Some((slot_index, slot)) = self
-            .slots
-            .iter_mut()
-            .enumerate()
-            .find(|(_, slot)| !slot.occupied && !slot.retired)
-        else {
+        let Ok(length) = u32::try_from(payload.len()) else {
+            return Err(AllocationFailure {
+                error: PoolError::PayloadTooLarge,
+                references,
+            });
+        };
+        let slot_index = if let Some(last) = self.recycled_count.checked_sub(1) {
+            self.recycled_count = last;
+            let Some(&index) = self.recycled.get(last) else {
+                unreachable!()
+            };
+            index
+        } else if self.next_unused < CAPACITY {
+            let Ok(index) = u32::try_from(self.next_unused) else {
+                unreachable!()
+            };
+            self.next_unused += 1;
+            index
+        } else {
             return Err(AllocationFailure {
                 error: PoolError::Exhausted,
                 references,
             });
         };
-        // Commit point: no fallible operation occurs once this slot is chosen.
-        slot.payload[..payload.len()].copy_from_slice(payload);
-        slot.payload_length = payload.len();
+        let Some(slot) = self.slots.get_mut(slot_index as usize) else {
+            unreachable!()
+        };
+        debug_assert!(!slot.occupied && !slot.retired);
+        let mut inline = [0; INLINE_BYTES];
+        let destination = if payload.len() <= INLINE_BYTES {
+            &mut inline[..]
+        } else {
+            &mut slot.payload[..]
+        };
+        let Some(bytes) = destination.get_mut(..payload.len()) else {
+            unreachable!()
+        };
+        bytes.copy_from_slice(payload);
         slot.charge_bytes = charge.bytes();
         slot.owner = Some(owner);
         slot.references = references;
@@ -309,6 +359,8 @@ impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX
         Ok((
             MessageHandle {
                 slot_index,
+                length,
+                inline,
                 generation: slot.generation,
                 owner,
             },
@@ -321,7 +373,8 @@ impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX
     /// # Errors
     /// Returns the same handle-validation errors as payload copying.
     pub fn payload_length(&self, handle: &MessageHandle) -> Result<usize, PoolError> {
-        Ok(self.valid_slot(handle)?.payload_length)
+        self.valid_slot(handle)?;
+        Ok(handle.length())
     }
 
     /// Copies a live message into caller-owned **kernel** scratch memory.
@@ -336,11 +389,15 @@ impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX
         kernel_scratch: &mut [u8],
     ) -> Result<usize, PoolError> {
         let slot = self.valid_slot(handle)?;
-        if kernel_scratch.len() < slot.payload_length {
-            return Err(PoolError::BufferTooSmall);
-        }
-        let length = slot.payload_length;
-        kernel_scratch[..length].copy_from_slice(&slot.payload[..length]);
+        let length = handle.length();
+        let output = kernel_scratch
+            .get_mut(..length)
+            .ok_or(PoolError::BufferTooSmall)?;
+        let bytes = handle
+            .inline_payload()
+            .or_else(|| slot.payload.get(..length))
+            .ok_or(PoolError::InvalidHandle)?;
+        output.copy_from_slice(bytes);
         Ok(length)
     }
 
@@ -373,17 +430,28 @@ impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX
         if let Err(error) = self.valid_slot(&handle) {
             return Err((error, handle));
         }
-        let slot = &mut self.slots[handle.slot_index];
+        let Some(slot) = self.slots.get_mut(handle.slot_index()) else {
+            unreachable!()
+        };
         let references = mem::replace(&mut slot.references, array::from_fn(|_| None));
-        let payload_length = slot.payload_length;
+        let payload_length = handle.length();
         let charge_bytes = slot.charge_bytes;
-        slot.payload[..payload_length].fill(0);
+        if payload_length > INLINE_BYTES {
+            let Some(payload) = slot.payload.get_mut(..payload_length) else {
+                unreachable!()
+            };
+            payload.fill(0);
+        }
         slot.charge_bytes = 0;
-        slot.payload_length = 0;
         slot.owner = None;
         slot.occupied = false;
         if let Some(next_generation) = slot.generation.checked_add(1) {
             slot.generation = next_generation;
+            let Some(index) = self.recycled.get_mut(self.recycled_count) else {
+                unreachable!()
+            };
+            *index = handle.slot_index;
+            self.recycled_count += 1;
         } else {
             slot.retired = true;
         }
@@ -417,7 +485,7 @@ impl<Reference, const CAPACITY: usize, const MAX_PAYLOAD_BYTES: usize, const MAX
     ) -> Result<&MessageSlot<Reference, MAX_PAYLOAD_BYTES, MAX_REFERENCES>, PoolError> {
         let slot = self
             .slots
-            .get(handle.slot_index)
+            .get(handle.slot_index())
             .ok_or(PoolError::InvalidHandle)?;
         if !slot.occupied || slot.generation != handle.generation {
             return Err(PoolError::StaleHandle);

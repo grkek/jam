@@ -22,7 +22,15 @@ const ELF_VERSION_INDEX: usize = 6;
 
 const PAGE_SIZE: u64 = PAGE_BYTE_COUNT as u64;
 const USER_VIRTUAL_ADDRESS_LIMIT: u64 = 1 << 39;
-const ELF_USER_STACK_PAGE_COUNT: usize = 4;
+// EL0 owns the signed frame buffers. SWIM also constructs a bounded
+// directory and signing state for each eligible peer on the user stack.
+const ELF_USER_STACK_PAGE_COUNT: usize = if cfg!(feature = "swim") {
+    20
+} else if cfg!(feature = "remote") {
+    12
+} else {
+    4
+};
 const ELF_USER_STACK_TOP: usize = 0x0000_007f_ffff_1000;
 const ELF_USER_STACK_VIRTUAL_ADDRESS: usize =
     ELF_USER_STACK_TOP - ELF_USER_STACK_PAGE_COUNT * PAGE_BYTE_COUNT;

@@ -1,0 +1,61 @@
+//! Local bootstrap protocol. Authority comes from the sender and its generation,
+//! never from a tag or from the role number in a message.
+use crate::{name::Name, tag::Tag};
+
+/// EL1 root of the supervision tree.
+pub const KERNEL_STEWARD: Name = Name::from_static("Local.Host.KernelSteward");
+/// EL0 parent of Genesis.
+pub const SYSTEM_STEWARD: Name = Name::from_static("Local.Host.SystemSteward");
+/// The parent assigns a role only after installing a watch.
+pub const START: Tag = Tag::new(0x4a41, 1);
+/// Genesis publishes a name with the packed target as correlation.
+pub const BIND: Tag = Tag::new(0x4a41, 2);
+/// Ask the registry for the address bound to a service name.
+pub const LOOKUP: Tag = Tag::new(0x4a41, 3);
+/// Reply to a lookup, echoing its correlation.
+pub const RESOLVED: Tag = Tag::new(0x4a41, 4);
+/// Request a node statistics snapshot.
+pub const SNAPSHOT: Tag = Tag::new(0x4a41, 5);
+/// A versioned statistics record.
+pub const STATISTICS: Tag = Tag::new(0x4a41, 6);
+/// Genesis has verified a round trip through both services.
+pub const READY: Tag = Tag::new(0x4a41, 7);
+/// Used only by the recovery image, and only from an actor's parent.
+pub const CRASH: Tag = Tag::new(0x4a41, 8);
+/// A diagnostic from the system steward to the kernel steward.
+pub const STATUS: Tag = Tag::new(0x4a41, 9);
+/// Role of the root user actor.
+pub const SYSTEM: u64 = 1;
+/// Role of the service supervisor.
+pub const GENESIS: u64 = 2;
+/// Role of the scoped registry.
+pub const REGISTRY: u64 = 3;
+/// Role of the statistics service.
+pub const OBSERVATORY: u64 = 4;
+/// Registry key used by the statistics service.
+pub const OBSERVATORY_NAME: &[u8] = b"Local.Host.Observatory";
+/// First health check passed.
+pub const ONLINE: u64 = 1;
+/// A new service answered through the original registry.
+pub const REPAIRED: u64 = 2;
+/// The replacement Genesis has started a fresh, responsive service tree.
+pub const REBUILT: u64 = 3;
+/// Bootstrap key resolved by Genesis and Registry.
+pub const REGISTRY_NAME: Name = Name::from_static("Local.Host.Registry");
+/// Remove a name only if the target still matches the supplied generation.
+pub const UNBIND: Tag = Tag::new(0x4a41, 10);
+/// Write result. Payload is one little-endian `SystemCallStatus` number.
+pub const BINDING_RESULT: Tag = Tag::new(0x4a41, 11);
+/// Opaque test transport between Kernel Steward and System Steward.
+pub const DISCOVERY_LINK: Tag = Tag::new(0x4a41, 12);
+
+/// Ask System Steward for an authenticated export.
+pub const REMOTE_LOOKUP: Tag = Tag::new(0x4a41, 13);
+/// Serialized remote address or an empty miss.
+pub const REMOTE_RESOLVED: Tag = Tag::new(0x4a41, 14);
+/// Local application to System Steward.
+pub const OUTBOUND: Tag = Tag::new(0x4a41, 15);
+/// System Steward to recipient. The inner tag has no local authority.
+pub const INBOUND: Tag = Tag::new(0x4a41, 16);
+/// One application record fits in a signed Ethernet packet.
+pub const REMOTE_PAYLOAD_LIMIT: usize = 1024;

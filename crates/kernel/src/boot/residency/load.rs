@@ -206,6 +206,7 @@ fn await_load_recycled(address: LocalAddress, deadline: u64) {
                 && !actor.queued
                 && actor.inbox.is_none()
                 && actor.address_space.is_none()
+                && actor.kernel_stack.is_none()
         })
         .unwrap_or(false);
         if recycled {

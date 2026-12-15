@@ -1,7 +1,7 @@
-//! Nonblocking consumption for the kernel's polling console actor.
+//! Nonblocking consumption for the kernel steward.
 //!
 //! No pool lock is nested inside an actor lock. Oversized messages are consumed
-//! and discarded, so an untrusted sender cannot wedge the console with one record.
+//! and discarded, so an untrusted sender cannot wedge the steward with one record.
 //! This helper is only used by the current EL1 actor, which cannot self-exit
 //! during the operation; forced remote termination is not implemented.
 
@@ -38,20 +38,18 @@ pub fn receive(output: &mut [u8]) -> Option<(MessageMetadata<LocalAddress>, usiz
         }
     })??;
     let metadata = selected.envelope().metadata;
-    let copied = {
-        let pool = MESSAGE_POOL.lock();
-        let length = pool
-            .payload_length(&selected.envelope().descriptor)
-            .unwrap_or_else(|_| halt_machine());
-        if length > output.len() {
-            None
+    let descriptor = &selected.envelope().descriptor;
+    let copied = output.get_mut(..descriptor.length()).map(|bytes| {
+        if let Some(inline) = descriptor.inline_payload() {
+            bytes.copy_from_slice(inline);
+            bytes.len()
         } else {
-            Some(
-                pool.copy_payload(&selected.envelope().descriptor, output)
-                    .unwrap_or_else(|_| halt_machine()),
-            )
+            MESSAGE_POOL
+                .lock()
+                .copy_payload(descriptor, bytes)
+                .unwrap_or_else(|_| halt_machine())
         }
-    };
+    });
     let released = with_control_block(slot, |actor| {
         let inbox = actor.inbox.as_mut().unwrap_or_else(|| halt_machine());
         match inbox

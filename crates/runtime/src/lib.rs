@@ -12,3 +12,5 @@ pub mod system_call_wrappers;
 pub mod typed_message;
 
 pub mod observation;
+pub mod registry;
+pub mod routing;
