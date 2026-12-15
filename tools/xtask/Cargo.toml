@@ -9,4 +9,6 @@ publish = false
 [workspace]
 
 [dependencies]
-distribution = { path = "../../services/distribution" }
+distribution = { path = "../../services/distribution", features = ["secure-session"] }
+zeroize = "1.9"
+getrandom = "0.3"

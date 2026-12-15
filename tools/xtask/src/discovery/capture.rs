@@ -2,8 +2,7 @@
 use std::path::Path;
 
 pub(super) struct Proof {
-    pub(super) keys: [[u8; 32]; 2],
-    pub(super) session: [u8; 16],
+    pub(super) audit: super::secure::Audit,
     pub(super) applications: [u64; 2],
     pub(super) observer: u64,
     pub(super) accepted: Vec<u8>,
@@ -12,7 +11,7 @@ pub(super) struct Proof {
 pub(super) fn verify(
     output: &Path,
     records: &[Vec<u8>; 2],
-    proof: Option<&Proof>,
+    proof: Option<&mut Proof>,
 ) -> Result<(), String> {
     let path = output.join(if proof.is_some() {
         "remote.pcap"
@@ -20,14 +19,14 @@ pub(super) fn verify(
         "discovery.pcap"
     });
     let capture = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let packets = check(&capture, records, proof)?;
+    let packets = check(&capture, records, proof.as_deref())?;
     if let Some(proof) = proof {
         let id = proof.validate(&packets)?;
         println!(
             "Remote snapshot passed: node 0 received node 1 statistics, 4 cores, correlation {id}"
         );
         println!(
-            "Verified signed discovery, 1024-byte echo and statistics (two broadcasts and four unicast frames) in {}",
+            "Verified hybrid handshake (10 frames), encrypted discovery, 1024-byte echo and statistics (6 sealed records) in {}",
             path.display()
         );
     } else {
@@ -42,6 +41,7 @@ fn check<'a>(
     proof: Option<&Proof>,
 ) -> Result<Vec<&'a [u8]>, String> {
     let mut directed = Vec::new();
+    let mut handshake = 0;
     let (header, mut packets) = bytes.split_at_checked(24).ok_or("short PCAP header")?;
     let word = match header[..4] {
         [0xd4, 0xc3, 0xb2, 0xa1] => u32::from_le_bytes,
@@ -72,6 +72,23 @@ fn check<'a>(
             2 => 1,
             _ => return Err("unknown source MAC".into()),
         };
+        if let Some(expected) = proof.and_then(|p| p.audit.frames.get(handshake)) {
+            if index != handshake % 2
+                || frame[..6] != [0x52, 0x54, 0, 0x4a, 0x41, 2 - index as u8]
+                || frame[14..] != **expected
+            {
+                return Err(format!("unexpected handshake packet {handshake}"));
+            }
+            handshake += 1;
+            continue;
+        }
+        if proof.is_some()
+            && [b"Peer.Echo".as_slice(), b"Peer.Statistics", &[0xa5; 32]]
+                .iter()
+                .any(|marker| frame.windows(marker.len()).any(|window| window == *marker))
+        {
+            return Err("plaintext in encrypted capture".into());
+        }
         if frame[..6] != [255; 6] {
             let destination = [0x52, 0x54, 0, 0x4a, 0x41, if index == 0 { 2 } else { 1 }];
             if proof.is_none()
@@ -99,7 +116,7 @@ fn check<'a>(
 }
 
 impl Proof {
-    fn validate(&self, packets: &[&[u8]]) -> Result<u64, String> {
+    fn validate(&mut self, packets: &[&[u8]]) -> Result<u64, String> {
         if packets.len() != 4 || self.accepted.len() != 88 {
             return Err("incomplete remote exchange".into());
         }
@@ -127,13 +144,16 @@ impl Proof {
             operations.into_iter().enumerate()
         {
             let index = step % 2;
-            let (sequence, message) = distribution::remote::verify(
-                &self.keys[index],
-                &self.keys[1 - index],
-                &self.session,
-                packets[step],
-            )
-            .ok_or("bad unicast signature")?;
+            let mut clear = [0; distribution::remote::LIMIT];
+            let message = self.audit.sessions[1 - index]
+                .open(
+                    distribution::session::Purpose::Message,
+                    packets[step],
+                    &mut clear,
+                )
+                .ok_or("invalid unicast authentication tag")?;
+            let sequence =
+                u64::from_be_bytes(packets[step][8..16].try_into().map_err(|_| "bad counter")?);
             let mut expected = b"JAM\x03".to_vec();
             for word in [source, target, operation, correlation] {
                 expected.extend(word.to_le_bytes())

@@ -4,7 +4,7 @@
 #[cfg(target_arch = "aarch64")]
 mod mmio;
 #[cfg(target_arch = "aarch64")]
-pub use mmio::Interface;
+pub use mmio::{Interface, boot_entropy};
 
 /// Local experimental `EtherType` used by JAM discovery.
 pub const DISCOVERY_TYPE: [u8; 2] = 0x88b5_u16.to_be_bytes();

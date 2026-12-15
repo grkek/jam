@@ -164,7 +164,7 @@ fn a_reused_application_id_still_routes_to_a_new_generation() {
         let actor = LocalAddress::new(4, generation);
         SCENARIO.with_borrow_mut(|state| state.target = Some(actor));
         assert_eq!(
-            routing::tell_named(SERVICE, REQUEST, 7, b"pixels", 20),
+            routing::tell_named_actor(SERVICE, REQUEST, 7, b"pixels", 20),
             Ok(Address::Local(actor))
         );
         SCENARIO.with_borrow(|state| {
@@ -185,7 +185,7 @@ fn one_deadline_covers_both_hops_and_late_replies_are_skipped() {
         state.target = Some(LocalAddress::new(4, 1));
     });
     assert_eq!(
-        routing::tell_named(SERVICE, REQUEST, 7, &[], 5),
+        routing::tell_named_actor(SERVICE, REQUEST, 7, &[], 5),
         Err(Status::TimedOut)
     );
     SCENARIO.with_borrow_mut(|state| {
@@ -194,7 +194,7 @@ fn one_deadline_covers_both_hops_and_late_replies_are_skipped() {
         state.target = Some(replacement);
     });
     assert_eq!(
-        routing::tell_named(SERVICE, REQUEST, 7, &[], 10),
+        routing::tell_named_actor(SERVICE, REQUEST, 7, &[], 10),
         Ok(Address::Local(replacement))
     );
     SCENARIO.with_borrow(|state| assert_eq!(state.replies.len(), 1));
@@ -203,7 +203,7 @@ fn one_deadline_covers_both_hops_and_late_replies_are_skipped() {
 #[test]
 fn misses_invalid_requests_and_self_lookups_never_send() {
     assert_eq!(
-        routing::tell_named(SERVICE, REQUEST, 8, &[], 10),
+        routing::tell_named_actor(SERVICE, REQUEST, 8, &[], 10),
         Err(Status::ActorNotFound)
     );
     assert_eq!(
@@ -212,7 +212,7 @@ fn misses_invalid_requests_and_self_lookups_never_send() {
     );
     assert_eq!(routing::resolve(SERVICE, 0), Err(Status::TimedOut));
     assert_eq!(
-        routing::tell_named(
+        routing::tell_named_actor(
             SERVICE,
             REQUEST,
             8,
@@ -235,7 +235,7 @@ fn a_rejected_send_is_never_replayed() {
         state.rejection = Some(Status::BudgetExhausted);
     });
     assert_eq!(
-        routing::tell_named(SERVICE, REQUEST, 7, b"pixels", 10),
+        routing::tell_named_actor(SERVICE, REQUEST, 7, b"pixels", 10),
         Err(Status::BudgetExhausted)
     );
     SCENARIO.with_borrow(|state| assert_eq!(state.attempts.len(), 1));
@@ -278,7 +278,7 @@ fn remote_fallback_and_authenticated_reply_preserve_identity() {
     let endpoint = Address::Remote(RemoteAddress::new(node, CLIENT));
     SCENARIO.with_borrow_mut(|state| state.peer = Some(endpoint));
     assert_eq!(
-        routing::tell_named(SERVICE, REQUEST, 7, b"data", 10),
+        routing::tell_named_actor(SERVICE, REQUEST, 7, b"data", 10),
         Ok(endpoint)
     );
     let attempts = SCENARIO.with_borrow(|state| state.attempts.clone());

@@ -37,6 +37,11 @@ impl Channel {
     pub fn new(config: &[u8]) -> Option<Self> {
         let (seed, rest) = config.split_first_chunk()?;
         let (pin, rest) = rest.split_first_chunk()?;
+        Self::from_parts(seed, pin, rest.try_into().ok()?)
+    }
+
+    /// Borrow the provisioning seed directly when building a set of links.
+    pub(crate) fn from_parts(seed: &[u8; 32], pin: &[u8; 32], session: [u8; 16]) -> Option<Self> {
         let signer = SigningKey::from_bytes(seed);
         let peer = VerifyingKey::from_bytes(pin).ok()?;
         if peer.is_weak() || peer == signer.verifying_key() {
@@ -45,10 +50,21 @@ impl Channel {
         Some(Self {
             signer,
             peer,
-            session: rest.try_into().ok()?,
+            session,
             sent: 0,
             received: 0,
         })
+    }
+
+    /// The trusted launcher supplies a fresh session on peer replacement.
+    pub(crate) fn rotate(&mut self, session: [u8; 16]) -> Option<()> {
+        if self.session == session {
+            return None;
+        }
+        self.session = session;
+        self.sent = 0;
+        self.received = 0;
+        Some(())
     }
 
     /// Local signing identity.

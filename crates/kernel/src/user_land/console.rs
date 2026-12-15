@@ -74,6 +74,22 @@ extern "C" fn supervise() -> ! {
     #[cfg(feature = "ethernet")]
     let mut network = ethernet::Network::new();
     let system = start_system(owner);
+    #[cfg(feature = "swim")]
+    {
+        let mut seed = ethernet::entropy();
+        tell_actor(
+            system,
+            MessageMetadata {
+                sender: owner,
+                tag: foundation::userland::DISCOVERY_LINK,
+                correlation: 23,
+            },
+            &seed,
+        )
+        .unwrap_or_else(|_| stop("entropy delivery failed"));
+        seed.fill(0);
+        information!(EarlyConsole, "VirtIO entropy ready");
+    }
     information!(EarlyConsole, "System Steward started as {system}");
     #[cfg(feature = "discovery")]
     let mut receiver = link::Receiver::new();
@@ -112,6 +128,11 @@ extern "C" fn supervise() -> ! {
                 #[cfg(feature = "ethernet")]
                 if metadata.correlation == 1 {
                     network.announce(frame);
+                }
+                #[cfg(feature = "remote")]
+                if metadata.correlation == 5 && frame.is_empty() {
+                    network.enable_handshake();
+                    continue;
                 }
                 #[cfg(feature = "remote")]
                 if metadata.correlation == 3 {

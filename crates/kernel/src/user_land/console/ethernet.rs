@@ -49,6 +49,11 @@ impl Network {
         }
     }
 
+    #[cfg(feature = "remote")]
+    pub(super) fn enable_handshake(&mut self) {
+        self.announced = true;
+    }
+
     pub(super) fn announce(&mut self, payload: &[u8]) {
         let mut bytes = [0; MAX_FRAME];
         let frame = broadcast(self.interface.mac(), payload, &mut bytes)
@@ -123,4 +128,19 @@ impl Network {
             let _ = tell_actor(system, metadata, payload);
         }
     }
+}
+
+#[cfg(feature = "swim")]
+pub(super) fn entropy() -> [u8; 32] {
+    // SAFETY: The Kernel Steward owns all mapped VirtIO banks and initializes
+    // this dedicated coherent DMA page once, before processing launcher input.
+    unsafe {
+        virtio_network::boot_entropy(
+            physical_to_virtual(VIRTIO_BASE),
+            VIRTIO_STRIDE,
+            VIRTIO_SLOTS,
+            virtual_to_physical,
+        )
+    }
+    .unwrap_or_else(|reason| stop(reason))
 }

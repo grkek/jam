@@ -21,10 +21,10 @@ pub(super) fn transmit(kind: u64, bytes: &[u8]) {
 #[cfg(feature = "ethernet")]
 fn valid_configuration(length: usize) -> bool {
     if cfg!(feature = "swim") {
-        // Signing seed, session, and three through six pinned public keys.
-        matches!(length, 144 | 176 | 208 | 240)
+        // Boot epoch, station index, root seed and three through six hybrid pins.
+        matches!(length, 136 | 169 | 202 | 235)
     } else if cfg!(feature = "remote") {
-        length == 80
+        length == 225
     } else {
         length == 40
     }
@@ -51,7 +51,7 @@ impl Receiver {
 
     pub(super) fn poll(&mut self, owner: LocalAddress, system: LocalAddress) {
         #[cfg(feature = "ethernet")]
-        if self.provisioned {
+        if self.provisioned && !cfg!(feature = "swim") {
             return;
         }
         let base = physical_to_virtual(crate::platform::current::PL011_UART_PHYSICAL_BASE_ADDRESS);
@@ -73,19 +73,37 @@ impl Receiver {
             if self.used == self.length {
                 let (frame, _) = self.bytes.split_at(self.length);
                 #[cfg(feature = "ethernet")]
-                if !valid_configuration(frame.len()) {
+                if !self.provisioned && !valid_configuration(frame.len()) {
                     stop("invalid discovery configuration");
                 }
+                // Only the private launcher can request departure or rotate
+                // a single peer session after provisioning.
+                #[cfg(feature = "swim")]
+                let correlation = if self.provisioned {
+                    match frame {
+                        b"L" => 20,
+                        [b'R', ..] if frame.len() == 6 => 21,
+                        [b'K', ..] if frame.len() == 6 => 26,
+                        b"G" => 24,
+                        _ => stop("invalid membership control"),
+                    }
+                } else {
+                    0
+                };
+                #[cfg(not(feature = "swim"))]
+                let correlation = if cfg!(feature = "remote") { 5 } else { 0 };
                 let metadata = MessageMetadata {
                     sender: owner,
                     tag: DISCOVERY_LINK,
-                    correlation: 0,
+                    correlation,
                 };
                 tell_actor(system, metadata, frame)
                     .unwrap_or_else(|_| stop("discovery input failed"));
                 #[cfg(feature = "ethernet")]
                 {
                     self.bytes.fill(0);
+                    self.used = 0;
+                    self.length = 0;
                     self.provisioned = true;
                     break;
                 }

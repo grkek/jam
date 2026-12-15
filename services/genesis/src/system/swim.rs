@@ -1,18 +1,18 @@
-//! EL0 membership and named application traffic share one signed channel per peer.
+//! EL0 membership and named application traffic share one encrypted channel per peer.
 use super::{
     ChildId, LocalAddress, Name, ReceivedMessage, Tag, gateway::Gateway, inbox,
     monotonic_nanoseconds, receive, require, send,
 };
 use distribution::{
     remote::{Exports, LIMIT},
-    swim::{COUNT, Incoming, Membership, State},
+    swim::{COUNT, Incoming, Membership, State, mesh::Mesh},
 };
 use foundation::{
     address::Address,
     system_call_status::SystemCallStatus,
     userland::{DISCOVERY_LINK, OUTBOUND, REMOTE_LOOKUP, REMOTE_RESOLVED, SYSTEM_STEWARD},
 };
-use runtime::routing::{decode_received, tell_address, tell_named};
+use runtime::routing::{decode_received, tell_address, tell_named_actor};
 
 pub(super) const APPLICATION: ChildId = ChildId(5);
 const TRY: Tag = Tag::new(74, 1);
@@ -28,9 +28,13 @@ pub(super) struct Discovery {
     local: Exports,
     gateway: Gateway,
     membership: Option<Membership>,
+    mesh: Option<Mesh>,
+    entropy: Option<[u8; 32]>,
+    active: bool,
     previous: [(State, u64); COUNT],
     indirect: u64,
     next_call: u64,
+    next_report: u64,
 }
 
 fn transmit(parent: LocalAddress, station: usize, frame: &[u8]) -> Option<()> {
@@ -43,6 +47,34 @@ fn transmit(parent: LocalAddress, station: usize, frame: &[u8]) -> Option<()> {
     .ok()
 }
 
+fn encrypted(
+    parent: LocalAddress,
+    membership: &mut Membership,
+    to: usize,
+    packet: &[u8],
+) -> Option<()> {
+    let receipt = membership.take_receipt()?;
+    transmit(parent, to, packet)?;
+    inbox::tell_actor(parent, DISCOVERY_LINK, 22, &receipt).ok()
+}
+
+fn report_statistics(parent: LocalAddress, membership: &Membership) {
+    let stats = membership.statistics();
+    let mut report = [0; 64];
+    for (word, value) in report.chunks_exact_mut(8).zip([
+        stats.probes,
+        stats.direct,
+        stats.indirect,
+        stats.missed,
+        stats.stalls,
+        stats.health,
+        stats.latency,
+        stats.timeout(),
+    ]) {
+        word.copy_from_slice(&value.to_le_bytes());
+    }
+    let _ = inbox::tell_actor(parent, DISCOVERY_LINK, 9, &report);
+}
 impl Discovery {
     pub(super) fn new() -> Self {
         Self {
@@ -52,9 +84,13 @@ impl Discovery {
             local: Exports::default(),
             gateway: Gateway::new(),
             membership: None,
+            mesh: None,
+            entropy: None,
+            active: false,
             previous: [(State::Unknown, 0); COUNT],
             indirect: 0,
             next_call: 0,
+            next_report: 0,
         }
     }
     pub(super) fn export(&mut self, observer: LocalAddress, application: LocalAddress) {
@@ -103,7 +139,7 @@ impl Discovery {
                 self.gateway.transmit(&self.local, input, |peer, body| {
                     let mut output = [0; LIMIT];
                     let (station, frame) = membership.send(peer, body, &mut output)?;
-                    transmit(parent, station, frame)
+                    encrypted(parent, membership, station, frame)
                 });
             }
             return true;
@@ -119,21 +155,71 @@ impl Discovery {
         }
         false
     }
+    #[inline(never)]
+    fn provision(&mut self, bytes: &[u8]) {
+        let Some(seed) = self.entropy.take() else {
+            return;
+        };
+        let Some((mesh, membership)) = Mesh::boot(bytes, seed) else {
+            return;
+        };
+        self.membership = Some(membership);
+        self.mesh = Some(mesh);
+        self.publish();
+    }
     pub(super) fn receive(&mut self, parent: LocalAddress, event: u64, bytes: &[u8]) {
-        if event == 0 && self.membership.is_none() {
-            self.membership = Membership::new(bytes);
-            self.publish();
+        if event == 23 && self.membership.is_none() {
+            self.entropy = bytes.try_into().ok();
             return;
         }
-        let Some(membership) = self.membership.as_mut() else {
+        if event == 0 && self.membership.is_none() {
+            self.provision(bytes);
+            return;
+        }
+        let (Some(membership), Some(mesh)) = (&mut self.membership, &mut self.mesh) else {
             return;
         };
         let mut output = [0; LIMIT];
         let now = require(monotonic_nanoseconds());
         match event {
+            24 => self.active = true,
+            20 => membership.leave(),
+            26 => {
+                if let Some((&[b'K', index], rest)) = bytes.split_first_chunk::<2>() {
+                    let _ = mesh.renew(
+                        membership,
+                        usize::from(index),
+                        u32::from_le_bytes(require(rest.try_into())),
+                    );
+                }
+            }
+            21 => {
+                if let Some((&[b'R', index], rest)) = bytes.split_first_chunk::<2>() {
+                    let index = usize::from(index);
+                    if let Some(peer) = membership.peer(index) {
+                        self.gateway.invalidate(peer);
+                    }
+                    let _ = mesh.replace(
+                        membership,
+                        index,
+                        u32::from_le_bytes(require(rest.try_into())),
+                    );
+                }
+            }
             7 => {
+                if let Some((to, packet)) = mesh.tick(now, &mut output) {
+                    transmit(parent, to, packet);
+                    return;
+                }
+                if !self.active {
+                    return;
+                }
+                if now >= self.next_report {
+                    self.next_report = now.saturating_add(1_000_000_000);
+                    report_statistics(parent, membership);
+                }
                 if let Some((to, frame)) = membership.tick(now, &mut output) {
-                    transmit(parent, to, frame);
+                    let _ = encrypted(parent, membership, to, frame);
                 }
                 if membership.station() == 0 && now >= self.next_call {
                     self.next_call = now.saturating_add(700_000_000);
@@ -142,22 +228,45 @@ impl Discovery {
                     }
                 }
             }
-            11..=16 => match membership.ingest(
-                require(usize::try_from(event - 11)),
-                bytes,
-                now,
-                &mut output,
-            ) {
-                Some(Incoming::Reply(to, frame)) => {
-                    transmit(parent, to, frame);
+            11..=16 => {
+                let from = require(usize::try_from(event - 11));
+                if bytes.starts_with(b"JAM-HS") {
+                    if let Some((reply, complete)) =
+                        mesh.receive(membership, from, bytes, now, &mut output)
+                    {
+                        if !reply.is_empty() {
+                            transmit(parent, from, reply);
+                        }
+                        if complete {
+                            if let Some(pin) = membership.peer(from) {
+                                send(parent, DISCOVERY_LINK, 25, &pin.to_wire_bytes());
+                            }
+                        }
+                    }
+                    return;
                 }
-                Some(Incoming::Application(peer, body)) => {
-                    self.gateway.deliver(&self.local, peer, body);
+                if !self.active {
+                    return;
                 }
-                None => (),
-            },
+                let mut clear = [0; LIMIT];
+                match membership.ingest_encrypted(from, bytes, now, &mut clear, &mut output) {
+                    Some(Incoming::Reply(to, frame)) => {
+                        let _ = encrypted(parent, membership, to, frame);
+                    }
+                    Some(Incoming::Application(peer, body)) => {
+                        self.gateway.deliver(&self.local, peer, body);
+                    }
+                    None => (),
+                }
+            }
             _ => return,
         }
+        self.report_view(parent);
+    }
+    fn report_view(&mut self, parent: LocalAddress) {
+        let Some(membership) = self.membership.as_ref() else {
+            return;
+        };
         let view = membership.view();
         let indirect = membership.indirect_successes();
         if self.previous != view || indirect != self.indirect {
@@ -198,7 +307,7 @@ pub(super) fn application(record: &mut [u8]) -> ! {
         let input = receive(record);
         let id = input.correlation;
         if input.sender == gateway && input.tag == TRY {
-            pending = match tell_named(SERVICE, ECHO, id, &id.to_le_bytes(), 2_000_000_000) {
+            pending = match tell_named_actor(SERVICE, ECHO, id, &id.to_le_bytes(), 2_000_000_000) {
                 Ok(target @ Address::Remote(_)) => Some((target, id)),
                 Err(SystemCallStatus::ActorNotFound) => {
                     send(gateway, RESULT, id, &[0]);
