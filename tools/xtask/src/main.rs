@@ -6,6 +6,8 @@
 
 mod benchmark;
 mod discovery;
+mod entropy;
+mod identity;
 mod recovery;
 
 use std::{
@@ -676,6 +678,43 @@ fn execute() -> Result<(), String> {
     }
     let root = root_directory()?;
     match command.as_str() {
+        "crypto-benchmark" if remaining.is_empty() || remaining == ["--release"] => run_checked(
+            Command::new(cargo_program()).current_dir(&root).args([
+                "test",
+                "--locked",
+                "--release",
+                "--manifest-path",
+                "tools/xtask/Cargo.toml",
+                "benchmark_hybrid_sessions",
+                "--",
+                "--ignored",
+                "--nocapture",
+            ]),
+            "hybrid session benchmark",
+        ),
+        "crypto-benchmark" => Err("crypto-benchmark runs in release mode on the host".into()),
+        "identity" if remaining.is_empty() => identity::run(),
+        "identity" => Err("identity takes no arguments".into()),
+        "swim-scale" => {
+            if options.stress || options.board.is_some() {
+                return Err("swim-scale runs on the host".into());
+            }
+            run_checked(
+                Command::new(cargo_program()).current_dir(&root).args([
+                    "test",
+                    "--locked",
+                    "--release",
+                    "-p",
+                    "kernel-host-tests",
+                    "--test",
+                    "swim_scale",
+                    "--",
+                    "--ignored",
+                    "--nocapture",
+                ]),
+                "100-node membership simulation",
+            )
+        }
         "swim" => {
             if options.stress || options.board == Some(Board::RaspberryPi4) {
                 return Err("swim requires QEMU virt without stress or residency".into());
@@ -748,8 +787,11 @@ fn print_usage() {
          run                   build and boot the selected board (default: virtual)\n  \
          run-raspberry-pi-4    build and boot QEMU Raspberry Pi 4 board\n  \
          test                  run host tests (--release supported)\n  \
+         crypto-benchmark      measure hybrid sessions and encrypted records on the host\n  \
+         identity              verify hybrid identity proofs on the host\n  \
+         swim-scale            verify 100 signed members on a simulated link\n  \
          swim                  verify membership and named routing (--nodes 3..6)\n  \
-         remote                verify authenticated named messaging over Ethernet\n  \
+         remote                verify hybrid encrypted named messaging over Ethernet\n  \
          discovery             exchange Registry endpoints between two QEMU guests\n  \
          recovery              verify supervised recovery on QEMU\n  \
          benchmark             measure actor and scheduler performance on QEMU\n  \

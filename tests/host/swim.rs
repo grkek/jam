@@ -125,8 +125,16 @@ fn late_ack_cannot_revive_a_dead_incarnation_but_refutation_can() {
     accept(&mut a, 1, &late, start + 3801);
     assert_eq!(a.view()[1], (State::Dead, 1));
     assert!(a.resolve(name).is_none());
-    tick(&mut a, start + 4049);
-    let (time, probe) = next_probe(&mut a, 1, start + 4699);
+    // After a miss the local health multiplier changes both the period and
+    // the helper deadline. Only direct sends increment the probe counter.
+    let (time, probe) = (start + 3825..start + 30000)
+        .step_by(25)
+        .find_map(|time| {
+            let before = a.statistics().probes;
+            let (to, frame) = tick(&mut a, time)?;
+            (to == 1 && a.statistics().probes > before).then_some((time, frame))
+        })
+        .expect("direct probe after backoff");
     let (_, reply) = accept(&mut b, 0, &probe, time + 1).unwrap();
     accept(&mut a, 1, &reply, time + 2);
     assert_eq!(a.view()[1], (State::Alive, 2));
@@ -206,4 +214,72 @@ fn provisioning_rejects_out_of_range_and_partial_pin_lists() {
     let mut bytes = configuration(0);
     bytes.push(0);
     assert!(Membership::new(&bytes).is_none());
+}
+
+#[test]
+fn signed_departure_and_new_epoch_require_fresh_channel() {
+    let mut a = Membership::boot(&configuration(0), 1).unwrap();
+    let mut b = Membership::boot(&configuration(1), 1).unwrap();
+    let identity = a.peer(1);
+    let (time, ping) = next_probe(&mut a, 1, 0);
+    let (_, reply) = accept(&mut b, 0, &ping, time + 1).unwrap();
+    accept(&mut a, 1, &reply, time + 2);
+    assert_eq!(a.view()[1], (State::Alive, (1 << 32) | 1));
+    b.leave();
+    b.leave();
+    let (to, notice) = tick(&mut b, time + 3).unwrap();
+    assert_eq!(to, 0);
+    accept(&mut a, 1, &notice, time + 4);
+    assert_eq!(a.view()[1].0, State::Left);
+    assert!(accept(&mut b, 0, &ping, time + 5).is_none());
+    assert!(a.replace_peer(1, 1, [8; 16]).is_none());
+    assert!(a.replace_peer(1, 2, [9; 16]).is_none());
+    a.replace_peer(1, 2, [8; 16]).unwrap();
+    assert!(a.replace_peer(1, 2, [7; 16]).is_none());
+    let mut config = configuration(1);
+    config[32..48].fill(8);
+    let mut restarted = Membership::boot(&config, 2).unwrap();
+    let (time, probe) = next_probe(&mut restarted, 0, time + 10);
+    assert!(accept(&mut a, 1, &probe, time + 1).is_some());
+    assert_eq!(a.peer(1), identity);
+    assert_eq!(a.view()[1], (State::Alive, (2 << 32) | 1));
+    // The old notice has a sequence greater than the replacement's first ping.
+    assert!(accept(&mut a, 1, &notice, time + 2).is_none());
+    assert_eq!(a.view()[1], (State::Alive, (2 << 32) | 1));
+}
+
+#[test]
+fn adaptive_rtt_and_local_stall_backoff_are_bounded_and_recover() {
+    let mut a = member(0);
+    let (target, first) = tick(&mut a, 0).unwrap();
+    let mut b = member(target);
+    let (_, reply) = accept(&mut b, 0, &first, 60).unwrap();
+    accept(&mut a, target, &reply, 150);
+    assert_eq!(a.statistics().latency, 150_000_000);
+    assert_eq!(a.statistics().timeout(), 450_000_000);
+    let (other, second) = tick(&mut a, 900).unwrap();
+    let (_, reply) = accept(&mut member(other), 0, &second, 901).unwrap();
+    assert!(tick(&mut a, 2100).is_none());
+    assert_eq!(a.statistics().stalls, 1);
+    assert_eq!(a.statistics().health, 1);
+    assert_eq!(a.statistics().timeout(), 900_000_000);
+    accept(&mut a, other, &reply, 2101);
+    assert_eq!(a.statistics().health, 0);
+    assert_eq!(a.statistics().missed, 0);
+    assert_eq!(a.statistics().direct, 2);
+    assert_eq!(a.statistics().latency, 150_000_000);
+    assert!(a.statistics().timeout() <= 1_000_000_000);
+}
+
+#[test]
+fn repeated_stalls_cannot_extend_a_probe_forever() {
+    let mut node = member(0);
+    tick(&mut node, 0);
+    for i in 1..=20 {
+        tick(&mut node, 1100 * i);
+    }
+    assert!(node.statistics().missed > 0);
+    assert!(node.statistics().probes > 1);
+    assert!(node.statistics().health <= 4);
+    assert!(node.statistics().timeout() <= 5_000_000_000);
 }

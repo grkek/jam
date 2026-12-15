@@ -229,7 +229,7 @@ const ALIAS: Name = Name::from_static("Metrics.Primary");
 #[cfg(feature = "recovery")]
 fn verify_directory(record: &mut [u8], current: LocalAddress, pair: (LocalAddress, LocalAddress)) {
     use foundation::address::Address;
-    use runtime::routing::{resolve, tell_named};
+    use runtime::routing::{resolve, tell_named_actor};
     const TIMEOUT: u64 = 3_000_000_000;
     let (registry, observer) = pair;
     check(require(resolve(Name::GENESIS, TIMEOUT)) == Address::Local(current));
@@ -241,7 +241,7 @@ fn verify_directory(record: &mut [u8], current: LocalAddress, pair: (LocalAddres
 
     // Only a direct send can return the snapshot to this supervisor.
     let correlation = observer.to_packed();
-    let destination = require(tell_named(ALIAS, SNAPSHOT, correlation, &[], TIMEOUT));
+    let destination = require(tell_named_actor(ALIAS, SNAPSHOT, correlation, &[], TIMEOUT));
     check(destination == Address::Local(observer));
     let reply = require(inbox::await_matching(
         MessageSelector {

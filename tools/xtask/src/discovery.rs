@@ -1,11 +1,15 @@
 //! Verify discovery over a private Ethernet link on virt or a serial relay on Pi 4.
 mod capture;
+mod secure;
 #[cfg(unix)]
 pub(super) mod swim;
 use super::{Board, Options, VIRTUAL_ARGUMENTS, benchmark, build_board};
-use distribution::remote::{Exports, identity, public_key, verify};
+use distribution::{
+    remote::{Exports, LIMIT},
+    session::Purpose,
+};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     path::Path,
     process::{Child, Command, Stdio},
     sync::mpsc,
@@ -103,6 +107,14 @@ fn launch_network(
             "virtio-net-device,netdev=wire,mac=52:54:00:4a:41:{:02x}",
             index + 1
         ));
+    if options.swim {
+        command.args([
+            "-object",
+            "rng-random,id=entropy,filename=/dev/urandom",
+            "-device",
+            "virtio-rng-device,rng=entropy",
+        ]);
+    }
     if index == 0 {
         command.args([
             "-object",
@@ -141,8 +153,7 @@ fn exchange(guests: &mut [Child], ethernet: bool, remote: bool) -> Result<Exchan
     let mut online = [false; 2];
     let mut observers = [None; 2];
     let mut applications = [0; 2];
-    let mut keys = [[0; 32]; 2];
-    let mut session = [0; 16];
+    let mut audit = None;
     let mut identities = [decode(IDENTITIES[0])?, decode(IDENTITIES[1])?];
     let mut proof = None;
     let (sender, receiver) = mpsc::sync_channel(128);
@@ -200,29 +211,12 @@ fn exchange(guests: &mut [Child], ethernet: bool, remote: bool) -> Result<Exchan
             // Start both only after both NICs have posted receive buffers.
             if endpoints.iter().all(Option::is_some) {
                 if remote {
-                    // Only the private serial pipes carry seeds. Neither QEMU
-                    // command lines nor the capture receive signing material.
-                    let mut random =
-                        std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
-                    let mut seeds = [[0; 32]; 2];
-                    for bytes in &mut seeds {
-                        random.read_exact(bytes).map_err(|e| e.to_string())?;
-                    }
-                    random.read_exact(&mut session).map_err(|e| e.to_string())?;
-                    seeds.sort_by_key(|seed| identity(&public_key(seed)).to_wire_bytes());
-                    keys = seeds.each_ref().map(public_key);
-                    identities = keys
+                    let provisioned = secure::provision(guests)?;
+                    identities = provisioned
+                        .sessions
                         .each_ref()
-                        .map(|key| identity(key).to_wire_bytes().to_vec());
-                    for (index, guest) in guests.iter_mut().enumerate() {
-                        let mut config = [0; 80];
-                        config[..32].copy_from_slice(&seeds[index]);
-                        config[32..64].copy_from_slice(&keys[1 - index]);
-                        config[64..].copy_from_slice(&session);
-                        write(guest, &config)?;
-                        config.fill(0);
-                        seeds[index].fill(0);
-                    }
+                        .map(|s| s.own().to_wire_bytes().to_vec());
+                    audit = Some(provisioned);
                 } else {
                     for (guest, key) in guests.iter_mut().zip(KEYS) {
                         let mut config = decode(key)?;
@@ -245,20 +239,24 @@ fn exchange(guests: &mut [Child], ethernet: bool, remote: bool) -> Result<Exchan
                     expected.extend_from_slice(&word.to_le_bytes());
                 }
                 if remote {
-                    let (sequence, body) = verify(&keys[i], &keys[1 - i], &session, &data)
-                        .ok_or("invalid announcement signature")?;
+                    let session =
+                        &mut audit.as_mut().ok_or("unprovisioned announcement")?.sessions[1 - i];
+                    let mut clear = [0; LIMIT];
+                    let body = session
+                        .open(Purpose::Directory, &data, &mut clear)
+                        .ok_or("invalid encrypted directory")?;
                     let (_, exports) =
-                        Exports::decode(body, identity(&keys[i])).ok_or("invalid directory")?;
+                        Exports::decode(body, session.peer()).ok_or("invalid directory")?;
                     match (i, exports.lookup(b"Peer.Echo")) {
                         (1, Some(actor)) => applications[1] = actor.to_packed(),
                         (0, None) => (),
                         _ => return Err("unexpected echo export".into()),
                     }
-                    if sequence != 1
+                    if data.get(8..16) != Some(1u64.to_be_bytes().as_slice())
                         || !body.starts_with(&expected)
                         || exports.lookup(b"Peer.Statistics").map(|a| a.to_packed()) != observers[i]
                     {
-                        return Err("unexpected signed service directory".into());
+                        return Err("unexpected encrypted service directory".into());
                     }
                 }
                 if (!remote && data != expected) || announcements[i].is_some() {
@@ -305,9 +303,8 @@ fn exchange(guests: &mut [Child], ethernet: bool, remote: bool) -> Result<Exchan
     };
     Ok(Exchange {
         announcements: [left, right],
-        proof: proof.map(|accepted| capture::Proof {
-            keys,
-            session,
+        proof: proof.zip(audit).map(|(accepted, audit)| capture::Proof {
+            audit,
             applications,
             observer: observers[1].unwrap_or_default(),
             accepted,
@@ -344,10 +341,10 @@ pub(super) fn run(root: &Path, board: Board, options: &Options) -> Result<(), St
         }
     }
 
-    let frames = result?;
+    let mut frames = result?;
     cleanup?;
     if ethernet {
-        capture::verify(&output, &frames.announcements, frames.proof.as_ref())?;
+        capture::verify(&output, &frames.announcements, frames.proof.as_mut())?;
     }
     if !options.remote {
         println!("Discovery passed: two distinct nodes, two verified remote Registry addresses");

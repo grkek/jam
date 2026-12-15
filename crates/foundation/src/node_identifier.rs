@@ -18,6 +18,8 @@ pub const ED25519_PUBLIC_KEY_BYTE_COUNT: usize = 32;
 pub enum IdentityScheme {
     /// Ed25519 public key, hashed with SHA-256.
     Ed25519Sha256 = 1,
+    /// Both Ed25519 and ML-DSA-65 public keys, hashed in that order.
+    Ed25519MlDsa65Sha256 = 2,
 }
 
 /// An identity scheme number this kernel does not recognise.
@@ -41,6 +43,7 @@ impl TryFrom<u8> for IdentityScheme {
     fn try_from(requested_number: u8) -> Result<Self, Self::Error> {
         match requested_number {
             1 => Ok(Self::Ed25519Sha256),
+            2 => Ok(Self::Ed25519MlDsa65Sha256),
             _ => Err(UnknownIdentityScheme { requested_number }),
         }
     }
@@ -61,21 +64,25 @@ impl NodeIdentifier {
     /// Derives the identifier of the node that owns `public_key`.
     #[must_use]
     pub fn from_ed25519_public_key(public_key: &[u8; ED25519_PUBLIC_KEY_BYTE_COUNT]) -> Self {
-        let scheme = IdentityScheme::Ed25519Sha256;
+        Self::fingerprint(IdentityScheme::Ed25519Sha256, public_key, &[])
+    }
 
-        let mut hasher = Sha256::new();
-        hasher.update([scheme.number()]);
-        hasher.update(public_key);
-        let digest = hasher.finalize();
+    /// Fingerprint fixed-width public encodings. Key validation and proof of
+    /// possession belong to the distribution service.
+    #[must_use]
+    pub fn from_hybrid_public_keys(ed25519: &[u8; 32], ml_dsa: &[u8; 1952]) -> Self {
+        Self::fingerprint(IdentityScheme::Ed25519MlDsa65Sha256, ed25519, ml_dsa)
+    }
 
-        let mut public_key_hash = [0_u8; PUBLIC_KEY_HASH_BYTE_COUNT];
-        for (destination, source) in public_key_hash.iter_mut().zip(digest.iter()) {
-            *destination = *source;
-        }
-
+    fn fingerprint(scheme: IdentityScheme, classical: &[u8], additional: &[u8]) -> Self {
+        let digest = Sha256::new()
+            .chain_update([scheme.number()])
+            .chain_update(classical)
+            .chain_update(additional)
+            .finalize();
         Self {
             scheme,
-            public_key_hash,
+            public_key_hash: digest.into(),
         }
     }
 
@@ -160,6 +167,18 @@ mod tests {
             NodeIdentifier::from_ed25519_public_key(&[42; ED25519_PUBLIC_KEY_BYTE_COUNT]);
         let restored = NodeIdentifier::from_wire_bytes(node_identifier.to_wire_bytes());
         assert_eq!(restored, Ok(node_identifier));
+    }
+
+    #[test]
+    fn hybrid_identifier_matches_independent_wire_vector() {
+        let identifier = NodeIdentifier::from_hybrid_public_keys(&[1; 32], &[2; 1952]);
+        let expected = [
+            0x2, 0x5c, 0x53, 0xba, 0x8a, 0x2d, 0x9d, 0xe7, 0x90, 0x8d, 0x6e, 0x66, 0x89, 0x60,
+            0x77, 0xd2, 0x67, 0x3b, 0xb2, 0x2e, 0x2d, 0x14, 0x85, 0x24, 0x1d, 0x31, 0x83, 0x1a,
+            0x8d, 0x2d, 0x17, 0xf9, 0xa2,
+        ];
+        assert_eq!(identifier.to_wire_bytes(), expected);
+        assert_eq!(NodeIdentifier::from_wire_bytes(expected), Ok(identifier));
     }
 
     #[test]

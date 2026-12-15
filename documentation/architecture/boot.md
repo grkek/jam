@@ -48,9 +48,9 @@ An ordinary EL0 client can request live statistics with the following call.
 
 ```rust
 use foundation::{name::Name, userland::SNAPSHOT};
-use runtime::routing::tell_named;
+use runtime::routing::tell_named_actor;
 
-let destination = tell_named(
+let destination = tell_named_actor(
     Name::from_static("Local.Host.Observatory"),
     SNAPSHOT,
     42,

@@ -120,7 +120,7 @@ pub fn tell_address(
 ///
 /// # Errors
 /// Rejects oversized payloads and propagates lookup and send failures.
-pub fn tell_named(
+pub fn tell_named_actor(
     name: Name,
     tag: Tag,
     correlation: u64,

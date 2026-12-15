@@ -43,3 +43,7 @@ path = "remote.rs"
 [[test]]
 name = "swim"
 path = "swim.rs"
+
+[[test]]
+name = "swim_scale"
+path = "swim_scale.rs"

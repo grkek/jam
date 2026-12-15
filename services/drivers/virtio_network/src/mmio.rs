@@ -170,6 +170,102 @@ impl Queue {
     }
 }
 
+fn negotiate(
+    base: usize,
+    stride: usize,
+    count: usize,
+    device: u32,
+    features: u32,
+) -> Result<Registers, &'static str> {
+    let registers = (0..count)
+        .map(|i| Registers(base + i * stride))
+        .find(|registers| {
+            registers.read(0) == 0x7472_6976
+                && registers.read(4) == 2
+                && registers.read(8) == device
+        })
+        .ok_or("required modern VirtIO device missing")?;
+    registers.write(STATUS, 0);
+    if !(0..10000).any(|_| registers.read(STATUS) == 0) {
+        return Err("VirtIO reset timeout");
+    }
+    registers.write(STATUS, ACKNOWLEDGE);
+    registers.write(STATUS, ACKNOWLEDGE | DRIVER);
+    registers.write(DEVICE_FEATURES_SELECT, 0);
+    if registers.read(DEVICE_FEATURES) & features != features {
+        return Err("VirtIO MAC missing");
+    }
+    registers.write(DEVICE_FEATURES_SELECT, 1);
+    if registers.read(DEVICE_FEATURES) & VERSION_1 == 0 {
+        return Err("VirtIO VERSION_1 missing");
+    }
+    registers.write(DRIVER_FEATURES_SELECT, 0);
+    registers.write(DRIVER_FEATURES, features);
+    registers.write(DRIVER_FEATURES_SELECT, 1);
+    registers.write(DRIVER_FEATURES, VERSION_1);
+    registers.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK);
+    if registers.read(STATUS) & FEATURES_OK == 0 {
+        return Err("VirtIO negotiation failed");
+    }
+    Ok(registers)
+}
+
+static mut ENTROPY_PAGE: Page = Page([0; 4096]);
+
+/// Obtain a boot seed from the modern `VirtIO` entropy device (device ID 4).
+///
+/// # Safety
+/// Call once with exclusively owned mapped banks and coherent physical translation.
+/// # Errors
+/// Reject missing devices, invalid lengths, stalled queues and an all-zero seed.
+pub unsafe fn boot_entropy(
+    base: usize,
+    stride: usize,
+    count: usize,
+    physical: fn(usize) -> usize,
+) -> Result<[u8; 32], &'static str> {
+    let registers = negotiate(base, stride, count, 4, 0)?;
+    let page = &raw mut ENTROPY_PAGE;
+    let mut queue = Queue::configure(registers, 0, page, physical(page as usize))?;
+    registers.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK);
+    let mut seed = [0; 32];
+    let mut rest = seed.as_mut_slice();
+    while !rest.is_empty() {
+        queue.post(
+            registers,
+            u32::try_from(rest.len()).map_err(|_| "entropy size")?,
+        );
+        let mut attempts = 1_000_000;
+        let length = loop {
+            if let Some(n) = queue.complete()? {
+                break n;
+            }
+            if attempts == 0 {
+                return Err("VirtIO entropy timeout");
+            }
+            attempts -= 1;
+            core::hint::spin_loop();
+        };
+        if length == 0 || length > rest.len() {
+            return Err("invalid entropy completion");
+        }
+        let (filled, tail) = rest.split_at_mut(length);
+        for (offset, byte) in filled.iter_mut().enumerate() {
+            // SAFETY: The completion barrier returned ownership of the checked range.
+            unsafe {
+                let source = page.byte_add(BUFFER + offset).cast::<u8>();
+                *byte = read_volatile(source);
+                write_volatile(source, 0);
+            }
+        }
+        rest = tail;
+    }
+    if seed == [0; 32] {
+        return Err("missing boot entropy");
+    }
+    Ok(seed)
+}
+
 /// Exclusive owner of one network device and two permanently allocated queues.
 pub struct Interface {
     registers: Registers,
@@ -192,34 +288,7 @@ impl Interface {
         count: usize,
         physical: fn(usize) -> usize,
     ) -> Result<Self, &'static str> {
-        let registers = (0..count)
-            .map(|i| Registers(base + i * stride))
-            .find(|registers| {
-                registers.read(0) == 0x7472_6976 && registers.read(4) == 2 && registers.read(8) == 1
-            })
-            .ok_or("modern VirtIO network device missing")?;
-        registers.write(STATUS, 0);
-        if !(0..10000).any(|_| registers.read(STATUS) == 0) {
-            return Err("VirtIO reset timeout");
-        }
-        registers.write(STATUS, ACKNOWLEDGE);
-        registers.write(STATUS, ACKNOWLEDGE | DRIVER);
-        registers.write(DEVICE_FEATURES_SELECT, 0);
-        if registers.read(DEVICE_FEATURES) & MAC == 0 {
-            return Err("VirtIO MAC missing");
-        }
-        registers.write(DEVICE_FEATURES_SELECT, 1);
-        if registers.read(DEVICE_FEATURES) & VERSION_1 == 0 {
-            return Err("VirtIO VERSION_1 missing");
-        }
-        registers.write(DRIVER_FEATURES_SELECT, 0);
-        registers.write(DRIVER_FEATURES, MAC);
-        registers.write(DRIVER_FEATURES_SELECT, 1);
-        registers.write(DRIVER_FEATURES, VERSION_1);
-        registers.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK);
-        if registers.read(STATUS) & FEATURES_OK == 0 {
-            return Err("VirtIO negotiation failed");
-        }
+        let registers = negotiate(base, stride, count, 1, MAC)?;
         let mac = (0..8)
             .find_map(|_| {
                 let generation = registers.read(CONFIG_GENERATION);

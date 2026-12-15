@@ -22,18 +22,23 @@ const ELF_VERSION_INDEX: usize = 6;
 
 const PAGE_SIZE: u64 = PAGE_BYTE_COUNT as u64;
 const USER_VIRTUAL_ADDRESS_LIMIT: u64 = 1 << 39;
-// EL0 owns the signed frame buffers. SWIM also constructs a bounded
-// directory and signing state for each eligible peer on the user stack.
-const ELF_USER_STACK_PAGE_COUNT: usize = if cfg!(feature = "swim") {
-    20
-} else if cfg!(feature = "remote") {
-    12
-} else {
-    4
-};
 const ELF_USER_STACK_TOP: usize = 0x0000_007f_ffff_1000;
-const ELF_USER_STACK_VIRTUAL_ADDRESS: usize =
-    ELF_USER_STACK_TOP - ELF_USER_STACK_PAGE_COUNT * PAGE_BYTE_COUNT;
+
+// The networked System Steward alone performs ML-DSA operations. Other remote
+// actors retain their earlier stack budget for messaging and supervision.
+fn stack_page_count(system_steward: bool) -> usize {
+    if cfg!(feature = "swim") && system_steward {
+        192
+    } else if cfg!(feature = "swim") {
+        20
+    } else if cfg!(feature = "remote") && system_steward {
+        128
+    } else if cfg!(feature = "remote") {
+        12
+    } else {
+        4
+    }
+}
 
 const ELF_CLASS_64: u8 = 2;
 const ELF_DATA_LITTLE_ENDIAN: u8 = 1;
@@ -199,7 +204,7 @@ fn read_program_header(
 }
 
 /// Validates the entire program *before* allocating user frames.
-fn validate_elf(program: &[u8]) -> Result<ElfHeader, UserMapError> {
+fn validate_elf(program: &[u8], stack_start: usize) -> Result<ElfHeader, UserMapError> {
     let header = parse_header(program)?;
 
     let table_offset = to_usize(header.program_header_offset)?;
@@ -219,7 +224,7 @@ fn validate_elf(program: &[u8]) -> Result<ElfHeader, UserMapError> {
         return Err(invalid_region());
     }
 
-    let stack_start = ELF_USER_STACK_VIRTUAL_ADDRESS as u64;
+    let stack_start = stack_start as u64;
     let stack_end = ELF_USER_STACK_TOP as u64;
     let mut found_loadable_segment = false;
     let mut entry_is_file_backed_executable = false;
@@ -403,12 +408,13 @@ fn build_segment_page(
     Ok((access, executable))
 }
 
-/// Maps every loadable page once, then the stack page.
+/// Maps every loadable page once, then the stack pages.
 fn map_segments_and_stack(
     frame_allocator: &mut FrameAllocator,
     address_space: &mut AddressSpace,
     program: &[u8],
     header: &ElfHeader,
+    stack_start: usize,
 ) -> Result<(), UserMapError> {
     for index in 0..usize::from(header.program_header_count) {
         let segment = read_program_header(program, header, index)?;
@@ -438,11 +444,11 @@ fn map_segments_and_stack(
         }
     }
 
-    for page_index in 0..ELF_USER_STACK_PAGE_COUNT {
+    for address in (stack_start..ELF_USER_STACK_TOP).step_by(PAGE_BYTE_COUNT) {
         user_memory::map_user_region(
             frame_allocator,
             address_space,
-            ELF_USER_STACK_VIRTUAL_ADDRESS + page_index * PAGE_BYTE_COUNT,
+            address,
             PAGE_BYTE_COUNT,
             UserAccess::ReadWrite,
             false,
@@ -452,7 +458,7 @@ fn map_segments_and_stack(
     Ok(())
 }
 
-/// Validates and maps a statically linked AArch64 ELF64 executable and a one-page user stack.
+/// Validates and maps a statically linked AArch64 ELF64 executable and a user stack.
 ///
 /// Returns the address space and the entry point. When anything fails after the address space
 /// exists, everything already taken is given back before the error is returned.
@@ -464,11 +470,14 @@ pub fn build_elf_user_address_space(
     frame_allocator: &mut FrameAllocator,
     private_initial_value: u64,
     program: &[u8],
+    system_steward: bool,
 ) -> Result<(AddressSpace, u64), UserMapError> {
-    let header = validate_elf(program)?;
+    let stack_pages = stack_page_count(system_steward);
+    let stack_start = ELF_USER_STACK_TOP - stack_pages * PAGE_BYTE_COUNT;
+    let header = validate_elf(program, stack_start)?;
 
     // Fail early on a clearly oversized image. Page tables need frames too, so this is a floor.
-    let mut requested_page_count = 1 + ELF_USER_STACK_PAGE_COUNT as u64; // private page + stack
+    let mut requested_page_count = 1 + stack_pages as u64; // private page + stack
     for index in 0..usize::from(header.program_header_count) {
         let segment = read_program_header(program, &header, index)?;
         if segment.segment_type != PROGRAM_HEADER_TYPE_LOAD || segment.memory_size == 0 {
@@ -488,7 +497,13 @@ pub fn build_elf_user_address_space(
         private_page::build_address_space_with_private_page(frame_allocator, private_initial_value)
             .ok_or(UserMapError::OutOfFrames)?;
 
-    match map_segments_and_stack(frame_allocator, &mut address_space, program, &header) {
+    match map_segments_and_stack(
+        frame_allocator,
+        &mut address_space,
+        program,
+        &header,
+        stack_start,
+    ) {
         Ok(()) => Ok((address_space, header.entry_point)),
         Err(error) => {
             address_space.destroy(frame_allocator);
@@ -497,7 +512,7 @@ pub fn build_elf_user_address_space(
     }
 }
 
-/// The top of the one-page stack that `build_elf_user_address_space` maps.
+/// The top of the stack that `build_elf_user_address_space` maps.
 #[must_use]
 pub const fn elf_user_stack_top() -> usize {
     ELF_USER_STACK_TOP

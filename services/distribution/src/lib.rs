@@ -187,6 +187,8 @@ impl<const CAPACITY: usize> Peers<CAPACITY> {
             .map(|peer| Address::Remote(RemoteAddress::new(node, peer.announcement.registry)))
     }
 }
+#[cfg(feature = "hybrid-identity")]
+pub mod identity;
 pub mod remote;
 
 impl Announcement {
@@ -204,3 +206,6 @@ impl Announcement {
 
 /// Three-station authenticated membership drill.
 pub mod swim;
+
+#[cfg(feature = "secure-session")]
+pub mod session;

@@ -40,8 +40,11 @@ cargo xtask run-raspberry-pi-4                   # boot QEMU on Raspberry Pi 4 b
 cargo xtask recovery --release                   # verify supervised userland in QEMU
 cargo xtask recovery --release --board raspberry-pi-4
 cargo xtask discovery --release                  # verify VirtIO Ethernet discovery and capture both broadcasts
-cargo xtask remote --release                     # verify authenticated named messaging between QEMU guests
-cargo xtask swim --release --nodes 4             # membership and named routing, 3 to 6 guests
+cargo xtask remote --release                     # verify hybrid encrypted named messaging between QEMU guests
+cargo xtask swim --release --nodes 4             # encrypted membership and named routing, 3 to 6 guests
+cargo xtask swim-scale                           # deterministic 100-member signed simulation
+cargo xtask identity                             # verify ephemeral hybrid enrollment on the host
+cargo xtask crypto-benchmark                     # release-mode host handshake and record timings
 cargo xtask discovery --release --board raspberry-pi-4 # serial discovery drill
 cargo xtask benchmark --release                  # five virtual board trials
 cargo xtask benchmark --release --trials 3 --csv # optional summary and sample export
