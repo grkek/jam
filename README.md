@@ -37,6 +37,15 @@ cargo xtask build --board raspberry-pi-4         # build Raspberry Pi 4
 cargo xtask build --release                      # build every board in release mode
 cargo xtask run                                  # boot QEMU virtual board with eight cores
 cargo xtask run-raspberry-pi-4                   # boot QEMU on Raspberry Pi 4 board
+cargo xtask recovery --release                   # verify supervised userland in QEMU
+cargo xtask recovery --release --board raspberry-pi-4
+cargo xtask discovery --release                  # verify VirtIO Ethernet discovery and capture both broadcasts
+cargo xtask remote --release                     # verify authenticated named messaging between QEMU guests
+cargo xtask swim --release --nodes 4             # membership and named routing, 3 to 6 guests
+cargo xtask discovery --release --board raspberry-pi-4 # serial discovery drill
+cargo xtask benchmark --release                  # five virtual board trials
+cargo xtask benchmark --release --trials 3 --csv # optional summary and sample export
+cargo xtask benchmark --release --board raspberry-pi-4
 cargo xtask run   --stress                       # boot QEMU virtual board with eight cores and run the stress test
 cargo xtask run-raspberry-pi-4 --stress          # boot QEMU on Raspberry Pi 4 board and run the stress test
 cargo xtask run   --residency                    # boot QEMU virtual board with eight cores and run the residency test
@@ -44,6 +53,11 @@ cargo xtask run-raspberry-pi-4 --residency       # boot QEMU on Raspberry Pi 4 b
 ```
 
 Build output goes into `target/<board>/`.
+
+The [benchmark suite](documentation/benchmarks.md) prints latency percentiles,
+message rates, actor memory use, scheduler calibration and between-trial
+variation. Add `--csv` to export results. Use `--save-baseline` once to enable
+automatic comparisons on subsequent runs for that board and profile.
 
 The Raspberry Pi build automatically clones its firmware into
 `target/raspberry-pi-4/firmware` and reuses that checkout on later builds.

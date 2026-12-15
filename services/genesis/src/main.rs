@@ -1,13 +1,6 @@
-//! Genesis, the root actor.
-//!
-//! With the `stress` feature this is the multi-actor EL0 messaging stress program.
-//! The kernel boots many instances of this binary and sends each a bootstrap
-//! message (`foundation::stress::Bootstrap`) naming a scenario. Healthy scenarios
-//! verify messaging invariants and exit; fault scenarios die on purpose so the
-//! kernel's isolation, cleanup and dead-address handling get exercised.
-//!
-//! Without the feature the kernel starts a single instance, which waits for
-//! messages. This is where the system bootstrap will go.
+//! Shared EL0 image for the system steward, Genesis and supervised services.
+//! Normal boot assigns roles through authenticated parent messages. Stress
+//! and benchmark boots retain their own entry protocols.
 
 #![no_std]
 #![no_main]
@@ -35,27 +28,15 @@ fn run() -> ! {
     support::finish()
 }
 
-#[cfg(not(feature = "stress"))]
-use foundation::tag::Tag;
+#[cfg(not(any(feature = "stress", feature = "benchmark")))]
+mod system;
+#[cfg(not(any(feature = "stress", feature = "benchmark")))]
+use system::run;
 
-/// Tag nobody sends, so waiting on it never completes.
-#[cfg(not(feature = "stress"))]
-const IDLE_TAG: Tag = Tag::new(0xdead, 0xbeef);
-
-/// Waits for messages forever; there is nothing to bootstrap yet.
-#[cfg(not(feature = "stress"))]
-fn run() -> ! {
-    use runtime::inbox::{self, MessageSelector};
-
-    let mut record = [0u8; 128];
-    loop {
-        let selector = MessageSelector {
-            tag: Some(IDLE_TAG),
-            ..MessageSelector::default()
-        };
-        inbox::await_matching(selector, &mut record).unwrap_or_else(|_| fail());
-    }
-}
+#[cfg(feature = "benchmark")]
+mod benchmark;
+#[cfg(feature = "benchmark")]
+use benchmark::run;
 
 /// Stops through an actor-local fault; never reports successful completion.
 #[cfg(not(feature = "stress"))]

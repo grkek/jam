@@ -9,3 +9,4 @@ publish = false
 [workspace]
 
 [dependencies]
+distribution = { path = "../../services/distribution" }

@@ -4,6 +4,10 @@
 //! board images, manages firmware checkouts, and launches QEMU. Cargo build
 //! scripts only configure compilation; they never invoke this tool or Cargo.
 
+mod benchmark;
+mod discovery;
+mod recovery;
+
 use std::{
     env,
     ffi::OsString,
@@ -114,6 +118,17 @@ struct Options {
     board: Option<Board>,
     /// Compile the boot-time stress plan into the kernel.
     stress: bool,
+    /// Run the dedicated benchmark boot plan.
+    benchmark: bool,
+    /// Exercise supervision with controlled faults in the EL0 image.
+    recovery: bool,
+    /// Run the two-guest serial discovery drill.
+    discovery: bool,
+    /// Verify a Registry and Observatory exchange over Ethernet.
+    remote: bool,
+    /// Exercise the three-guest failure detector.
+    swim: bool,
+    nodes: Option<usize>,
     /// Run the standalone resident-population audit rather than the normal stress plan.
     residency: bool,
 }
@@ -127,6 +142,20 @@ impl Options {
     /// Kernel Cargo features for `board`, plus the stress plan when requested.
     fn kernel_features(&self, board: Board) -> Vec<&'static str> {
         let mut features = board.features().to_vec();
+        if self.swim {
+            features.push("swim");
+        } else if self.remote {
+            features.push("remote");
+        } else if self.discovery {
+            features.push(if board == Board::Virtual {
+                "ethernet"
+            } else {
+                "discovery"
+            });
+        }
+        if self.benchmark {
+            features.push("benchmark");
+        }
         if self.stress {
             features.push(STRESS_FEATURE);
         }
@@ -138,11 +167,21 @@ impl Options {
 }
 
 /// Parses `--release`, `--stress`, `--residency`, and `--board <name>`.
-fn parse_options(arguments: &[String]) -> Result<Options, String> {
+fn parse_options(
+    arguments: &[String],
+    benchmark: bool,
+) -> Result<(Options, benchmark::Settings), String> {
+    let mut settings = benchmark::Settings::default();
     let mut options = Options {
         release: false,
         board: None,
         stress: false,
+        benchmark,
+        recovery: false,
+        discovery: false,
+        remote: false,
+        swim: false,
+        nodes: None,
         residency: false,
     };
     let mut remaining = arguments.iter();
@@ -154,15 +193,27 @@ fn parse_options(arguments: &[String]) -> Result<Options, String> {
                 options.stress = true;
                 options.residency = true;
             }
+            "--nodes" => {
+                let n = remaining
+                    .next()
+                    .ok_or("--nodes needs a count")?
+                    .parse::<usize>()
+                    .map_err(|_| "invalid node count")?;
+                if !(distribution::swim::MINIMUM..=distribution::swim::COUNT).contains(&n) {
+                    return Err("--nodes expects 3 through 6".into());
+                }
+                options.nodes = Some(n);
+            }
             "--board" => {
                 let name = remaining.next().ok_or("--board needs a board name")?;
                 options.board =
                     Some(Board::from_name(name).ok_or_else(|| format!("unknown board `{name}`"))?);
             }
+            flag if benchmark => settings.parse(flag, &mut remaining)?,
             other => return Err(format!("unknown option `{other}`")),
         }
     }
-    Ok(options)
+    Ok((options, settings))
 }
 
 /// Repository root, two levels above `tools/xtask`.
@@ -326,8 +377,8 @@ fn firmware_directory(output: &Path) -> Result<PathBuf, String> {
 ///
 /// Firmware is downloaded on first use and reused on subsequent builds.
 /// Missing firmware or a failed download makes the build fail.
-fn copy_firmware(output: &Path) -> Result<(), String> {
-    let directory = firmware_directory(output)?;
+fn copy_firmware(output: &Path, board_directory: &Path) -> Result<(), String> {
+    let directory = firmware_directory(board_directory)?;
 
     for filename in FIRMWARE_FILES {
         let source = directory.join(filename);
@@ -352,7 +403,11 @@ fn copy_firmware(output: &Path) -> Result<(), String> {
 }
 
 /// Turns the kernel ELF into `kernel8.img` and writes the files the SD card needs.
-fn create_raspberry_pi_4_image(kernel_elf: &Path, output: &Path) -> Result<(), String> {
+fn create_raspberry_pi_4_image(
+    kernel_elf: &Path,
+    output: &Path,
+    board_directory: &Path,
+) -> Result<(), String> {
     let image = output.join("kernel8.img");
     run_checked(
         Command::new(find_object_copy()?)
@@ -373,7 +428,7 @@ fn create_raspberry_pi_4_image(kernel_elf: &Path, output: &Path) -> Result<(), S
 
     fs::write(output.join("config.txt"), RASPBERRY_PI_4_CONFIG)
         .map_err(|error| format!("config.txt: {error}"))?;
-    copy_firmware(output)?;
+    copy_firmware(output, board_directory)?;
     println!("created {} ({byte_count} bytes)", image.display());
     Ok(())
 }
@@ -392,14 +447,25 @@ fn build_board(root: &Path, board: Board, options: &Options) -> Result<PathBuf, 
         .join(TARGET_TRIPLE)
         .join(options.profile_directory())
         .join("kernel");
-    let output = root.join("target").join(board.name());
+    let board_directory = root.join("target").join(board.name());
+    let output = if options.swim {
+        board_directory.join("swim")
+    } else if options.remote {
+        board_directory.join("remote")
+    } else if options.discovery {
+        board_directory.join("discovery")
+    } else if options.recovery {
+        board_directory.join("recovery")
+    } else {
+        board_directory.clone()
+    };
     fs::create_dir_all(&output).map_err(|error| format!("{}: {error}", output.display()))?;
     let kernel_elf = output.join("kernel.elf");
     fs::copy(&built, &kernel_elf)
         .map_err(|error| format!("cannot copy {}: {error}", built.display()))?;
 
     if board == Board::RaspberryPi4 {
-        create_raspberry_pi_4_image(&kernel_elf, &output)?;
+        create_raspberry_pi_4_image(&kernel_elf, &output, &board_directory)?;
     }
     Ok(output)
 }
@@ -457,7 +523,17 @@ fn run_raspberry_pi_4(root: &Path, options: &Options) -> Result<(), String> {
 /// Genesis must match the kernel: the kernel's stress plan sends bootstrap messages
 /// that only the stress build of Genesis consumes.
 fn build_genesis(root: &Path, options: &Options) -> Result<(), String> {
-    let features: &[&str] = if options.stress {
+    let features: &[&str] = if options.swim {
+        &["swim"]
+    } else if options.remote {
+        &["remote"]
+    } else if options.discovery {
+        &["discovery"]
+    } else if options.recovery {
+        &["recovery"]
+    } else if options.benchmark {
+        &["benchmark"]
+    } else if options.stress {
         &[STRESS_FEATURE]
     } else {
         &[]
@@ -554,6 +630,12 @@ fn check(root: &Path, options: &Options) -> Result<(), String> {
                 release: options.release,
                 board: options.board,
                 stress,
+                benchmark: false,
+                recovery: false,
+                discovery: false,
+                remote: false,
+                swim: false,
+                nodes: None,
                 residency,
             }
             .kernel_features(board)
@@ -588,9 +670,58 @@ fn execute() -> Result<(), String> {
         print_usage();
         return Ok(());
     };
-    let options = parse_options(remaining)?;
+    let (mut options, settings) = parse_options(remaining, command == "benchmark")?;
+    if command != "swim" && options.nodes.is_some() {
+        return Err("--nodes requires swim".into());
+    }
     let root = root_directory()?;
     match command.as_str() {
+        "swim" => {
+            if options.stress || options.board == Some(Board::RaspberryPi4) {
+                return Err("swim requires QEMU virt without stress or residency".into());
+            }
+            options.swim = true;
+            #[cfg(unix)]
+            {
+                discovery::swim::run(&root, &options)
+            }
+            #[cfg(not(unix))]
+            {
+                Err("swim requires a Unix host".into())
+            }
+        }
+        "remote" => {
+            if options.stress || options.board == Some(Board::RaspberryPi4) {
+                return Err("remote requires QEMU virt without stress or residency".into());
+            }
+            options.remote = true;
+            discovery::run(&root, Board::Virtual, &options)
+        }
+        "discovery" => {
+            if options.stress {
+                return Err("discovery cannot run with stress or residency".into());
+            }
+            options.discovery = true;
+            discovery::run(&root, options.board.unwrap_or(Board::Virtual), &options)
+        }
+        "recovery" => {
+            if options.stress {
+                return Err("recovery cannot run with --stress or --residency".into());
+            }
+            options.recovery = true;
+            recovery::run(&root, options.board.unwrap_or(Board::Virtual), &options)
+        }
+        "benchmark" => {
+            if options.stress {
+                return Err("benchmark cannot run with --stress or --residency".into());
+            }
+            benchmark::run(
+                &root,
+                options.board.unwrap_or(Board::Virtual),
+                &options,
+                settings,
+            )
+        }
         "build" => build(&root, &options),
         "run" => match options.board.unwrap_or(Board::Virtual) {
             Board::Virtual => run_virtual(&root, &options),
@@ -617,12 +748,23 @@ fn print_usage() {
          run                   build and boot the selected board (default: virtual)\n  \
          run-raspberry-pi-4    build and boot QEMU Raspberry Pi 4 board\n  \
          test                  run host tests (--release supported)\n  \
+         swim                  verify membership and named routing (--nodes 3..6)\n  \
+         remote                verify authenticated named messaging over Ethernet\n  \
+         discovery             exchange Registry endpoints between two QEMU guests\n  \
+         recovery              verify supervised recovery on QEMU\n  \
+         benchmark             measure actor and scheduler performance on QEMU\n  \
          check                 check formatting and Clippy (with and without --stress)\n\n\
          options:\n  \
          --stress              compile the boot-time stress plan into the kernel\n  \
          --residency    run the dedicated 1,000-actor residency audit\n  \
          --release             use the release profile\n  \
-         --board <name>        build or run only this board"
+         --board <name>        build or run only this board\n\n\
+         benchmark options:\n  \
+         --trials N            fresh guest boots (default 5)\n  \
+         --affinity MODE       auto, off or required (default auto)\n  \
+         --csv                 export summary and raw samples\n  \
+         --save-baseline       replace the board/profile reference after success\n  \
+         --fail-above PCT      fail on a regression exceeding PCT against a saved baseline"
     );
 }
 

@@ -12,6 +12,7 @@ use crate::{
             CancelResult, CompleteResult, InboxWaitResult, MessageMetadata, ParkResult,
             ReceiveResult, ReceiveSelector,
         },
+        message_pool::INLINE_BYTES,
         message_storage::MESSAGE_POOL,
         table::with_control_block,
     },
@@ -20,7 +21,7 @@ use crate::{
         power_interface::halt_machine,
     },
     memory::user_copy::{copy_from_actor, copy_to_actor},
-    messaging::delivery::{release_message, tell_actor as deliver_message},
+    messaging::delivery::{deliver_from_syscall as deliver_message, release_message},
     scheduling::{
         core_local::{NO_ACTOR, current_core_local},
         scheduler::pick_next_after_wait,
@@ -124,7 +125,16 @@ pub fn tell_actor(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
         }
         let pointer = usize::try_from(pointer).map_err(|_| SystemCallStatus::InvalidUserMemory)?;
         let address = caller()?;
-        let mut payload = [0u8; MAXIMUM_PAYLOAD_BYTE_COUNT];
+        // Avoid zeroing a page on every small send.
+        let mut full;
+        let mut small;
+        let payload: &mut [u8] = if length <= INLINE_BYTES {
+            small = [0u8; INLINE_BYTES];
+            &mut small
+        } else {
+            full = [0u8; MAXIMUM_PAYLOAD_BYTE_COUNT];
+            &mut full
+        };
         let bytes = payload
             .get_mut(..length)
             .ok_or(SystemCallStatus::InvalidArgument)?;
@@ -150,6 +160,13 @@ pub fn tell_actor(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
         result.err().unwrap_or(SystemCallStatus::Accepted),
         0,
     );
+    // The sender's answer is committed and all actor/pool locks are dropped.
+    // Dispatch through the usual scheduler, preserving queue order and allowing
+    // a stolen receiver to leave this sender running without a self-interrupt.
+    if matches!(result, Ok(true)) {
+        return crate::scheduling::scheduler::dispatch_local_wake(trap_frame as usize)
+            as *mut TrapFrame;
+    }
     trap_frame
 }
 
@@ -188,7 +205,15 @@ pub fn receive_message(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
             }
             _ => return Err(SystemCallStatus::InvalidArgument),
         };
-        let mut record = [0u8; MAXIMUM_RECORD_BYTE_COUNT];
+        let mut full;
+        let mut small;
+        let record: &mut [u8] = if lease.envelope().descriptor.length() <= INLINE_BYTES {
+            small = [0u8; RECEIVED_HEADER_BYTE_COUNT + INLINE_BYTES];
+            &mut small
+        } else {
+            full = [0u8; MAXIMUM_RECORD_BYTE_COUNT];
+            &mut full
+        };
         let metadata = lease.envelope().metadata;
         for (index, word) in [
             metadata.sender.to_packed(),
@@ -204,10 +229,8 @@ pub fn receive_message(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
                 .copy_from_slice(&word.to_le_bytes());
         }
         let copy_result = {
-            let pool = MESSAGE_POOL.lock();
-            let payload_length = pool
-                .payload_length(&lease.envelope().descriptor)
-                .unwrap_or_else(|_| halt_machine());
+            let descriptor = &lease.envelope().descriptor;
+            let payload_length = descriptor.length();
             let record_length = RECEIVED_HEADER_BYTE_COUNT + payload_length;
             required_size = record_length as u64;
             if capacity < required_size {
@@ -216,13 +239,18 @@ pub fn receive_message(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
                 let payload = record
                     .get_mut(RECEIVED_HEADER_BYTE_COUNT..record_length)
                     .unwrap_or_else(|| halt_machine());
-                let _copied = pool
-                    .copy_payload(&lease.envelope().descriptor, payload)
-                    .unwrap_or_else(|_| halt_machine());
+                if let Some(bytes) = descriptor.inline_payload() {
+                    payload.copy_from_slice(bytes);
+                } else {
+                    MESSAGE_POOL
+                        .lock()
+                        .copy_payload(descriptor, payload)
+                        .unwrap_or_else(|_| halt_machine());
+                }
                 Ok(record_length)
             }
         };
-        finish_receive(address, lease, copy_result, pointer, &record)
+        finish_receive(address, lease, copy_result, pointer, record)
     })();
     let status = result.err().unwrap_or(SystemCallStatus::Accepted);
     let value = if matches!(

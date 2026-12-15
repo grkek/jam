@@ -12,6 +12,7 @@ use foundation::{
     name::Name,
     supervision::{admits_commitment, child_budget, decode_spawn_flags, may_terminate},
     system_call_status::SystemCallStatus,
+    userland::{KERNEL_STEWARD, SYSTEM_STEWARD},
 };
 
 use super::messaging_calls::{answer, arguments, caller, local_address, with_caller};
@@ -21,7 +22,10 @@ use crate::{
         divider::system_limit,
         lifecycle,
         message_storage::MESSAGE_POOL,
-        supervision::{RequestOutcome, genesis_address, release_commitment, request_termination},
+        supervision::{
+            RequestOutcome, designate_genesis, genesis_address, release_commitment,
+            request_termination,
+        },
         table::{self, with_control_block},
     },
     architecture::aarch64::exceptions::TrapFrame,
@@ -42,7 +46,14 @@ fn queued_farewells(actor: &ControlBlock) -> usize {
 
 /// Whether the caller can take on one more relationship that will produce a farewell.
 fn has_farewell_room(actor: &ControlBlock) -> bool {
-    admits_commitment(actor.farewell_commitments, queued_farewells(actor))
+    // A concurrent sender has already claimed its pool reservation but still needs
+    // a place in this inbox. Do not promise its place to another relationship.
+    admits_commitment(
+        actor
+            .farewell_commitments
+            .saturating_add(actor.farewells_in_flight),
+        queued_farewells(actor),
+    )
 }
 
 /// `SpawnActor`: program in `x0`, memory budget in pages in `x1` (zero for the default), spawn
@@ -69,6 +80,17 @@ fn spawn(
     let (lineage, survival) = decode_spawn_flags(flags).ok_or(SystemCallStatus::InvalidArgument)?;
     let parent = caller()?;
     let limit = system_limit();
+    // Only the kernel-created system steward can start the authority-bearing
+    // incarnation. Other copies of the same executable are ordinary actors.
+    let genesis = with_caller(parent, |actor| actor.name == SYSTEM_STEWARD);
+    if genesis && (genesis_address().is_some() || flags != 0 || requested_memory != 0) {
+        return Err(SystemCallStatus::PermissionDenied);
+    }
+    let name = if genesis {
+        Name::GENESIS
+    } else {
+        Name::UNNAMED
+    };
 
     // A tether promises the parent a farewell, so a pool slot is set aside for it up front. The
     // slot goes back below if anything after this fails.
@@ -85,8 +107,12 @@ fn spawn(
             .as_ref()
             .ok_or(SystemCallStatus::InvalidArgument)?
             .resource_budget;
-        let budget = child_budget(parent_budget, limit.budget, requested_memory)
-            .ok_or(SystemCallStatus::InvalidArgument)?;
+        let budget = if genesis {
+            parent_budget
+        } else {
+            child_budget(parent_budget, limit.budget, requested_memory)
+                .ok_or(SystemCallStatus::InvalidArgument)?
+        };
         limit
             .check_grant(Some(parent_budget), budget)
             .map_err(|_| SystemCallStatus::BudgetExhausted)?;
@@ -115,10 +141,13 @@ fn spawn(
         }
     };
 
-    match table::enqueue(
-        Actor::new(Name::UNNAMED, configuration, Image::Elf(image)).with_parent(parent),
-    ) {
-        Ok(child) => Ok(child),
+    match table::enqueue(Actor::new(name, configuration, Image::Elf(image)).with_parent(parent)) {
+        Ok(child) => {
+            if genesis {
+                designate_genesis(child);
+            }
+            Ok(child)
+        }
         Err(_) => {
             // The child never existed, so give back what was reserved for it.
             let _ = with_control_block(parent.slot_index() as usize, |actor| {
@@ -149,6 +178,9 @@ pub fn terminate_actor(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
                 || matches!(actor.state, State::Free | State::Exiting)
             {
                 return Err(SystemCallStatus::ActorNotFound);
+            }
+            if matches!(actor.name, KERNEL_STEWARD | SYSTEM_STEWARD) {
+                return Err(SystemCallStatus::PermissionDenied);
             }
             Ok(actor.parent_address)
         })

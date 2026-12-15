@@ -9,6 +9,8 @@
 //! actor lock. Dispatch drops the queue lock before claiming an actor.
 //! Actors marked `Exiting` are never dispatched or requeued.
 
+#[cfg(feature = "benchmark")]
+use crate::boot::benchmark;
 use foundation::address::LocalAddress;
 
 use super::core_local::{CoreLocal, NO_ACTOR, core_locals, current_core_local};
@@ -110,6 +112,8 @@ pub fn enqueue_runnable(slot_index: usize) -> bool {
         };
 
         let selected_core = choose_enqueue_core(current_core, actor.last_core_index);
+        #[cfg(feature = "benchmark")]
+        let selected_core = benchmark::placement(slot_index).unwrap_or(selected_core);
         let mut queue = selected_core.queue().lock();
 
         if queue.length() >= queue.capacity() {
@@ -145,6 +149,10 @@ fn has_stealable_work(core_local: &CoreLocal) -> bool {
 /// queue locks acquired are the destination and selected victim, in ascending
 /// core-index order. No actor lock is acquired while holding either queue lock.
 fn rebalance(core_local: &CoreLocal) {
+    #[cfg(feature = "benchmark")]
+    if benchmark::controlled_placement() {
+        return;
+    }
     core_local.record_steal_attempt();
     let own_length = core_local.queue_length_estimate();
     let mut busiest: Option<(&CoreLocal, usize)> = None;
@@ -233,21 +241,20 @@ fn claim_next_runnable(core_local: &CoreLocal) -> Option<(usize, usize, Option<(
             }
 
             // A Runnable actor popped from a queue must own a queue entry and a saved frame.
-            assert!(actor.queued && actor.saved_frame_address != 0);
-
-            assert_ne!(
-                unsafe {
-                    core::ptr::read_volatile((actor.saved_frame_address + 248) as *const u64)
-                },
-                0,
-                "dispatching frame with ELR 0"
+            assert!(
+                actor.queued
+                    && actor
+                        .kernel_stack
+                        .as_ref()
+                        .is_some_and(|stack| stack.contains_frame(actor.saved_frame_address))
             );
 
-            if !actor.queued || actor.saved_frame_address == 0 {
-                // Release builds: refuse to run it, but don't strand it silently.
-                actor.transition_to(State::Exiting);
-                return None;
-            }
+            let frame = actor.saved_frame_address as *const TrapFrame;
+            // SAFETY: The range check above covers the whole aligned trap frame. The
+            // actor lock pins its stack while this core claims the saved context.
+            let resume_pc =
+                unsafe { core::ptr::read_volatile(&raw const (*frame).exception_link_register) };
+            assert_ne!(resume_pc, 0, "dispatching frame with ELR 0");
 
             actor.queued = false;
             actor.transition_to(State::Running);
@@ -462,7 +469,12 @@ pub fn yield_current_actor(saved_frame_address: usize) -> usize {
     let Some(core_local) = current_core_local() else {
         return saved_frame_address;
     };
-    schedule(core_local, saved_frame_address, false)
+    #[cfg(feature = "benchmark")]
+    let measurement = benchmark::begin_yield(core_local);
+    let selected = schedule(core_local, saved_frame_address, false);
+    #[cfg(feature = "benchmark")]
+    benchmark::end_yield(core_local, measurement);
+    selected
 }
 
 /// Picks the next runnable frame after `FinishActor` relinquishes its core.
@@ -530,17 +542,36 @@ pub fn wake_inbox_actor(
     actor: &mut crate::actors::control_block::ControlBlock,
     token: crate::actors::inbox::WakeToken,
 ) {
+    if let Some(target) = publish_inbox_wake(actor, token) {
+        notify_inbox_core(target);
+    }
+}
+
+/// Called after queue publication. Local kernel callers still need a self-interrupt.
+pub(crate) fn notify_inbox_core(target: &'static CoreLocal) {
+    crate::architecture::aarch64::interrupt_controller::request_reschedule(target.core_index());
+}
+
+/// Claim the wake exactly once. The caller must arrange dispatch after publication.
+#[must_use]
+pub(crate) fn publish_inbox_wake(
+    actor: &mut crate::actors::control_block::ControlBlock,
+    token: crate::actors::inbox::WakeToken,
+) -> Option<&'static CoreLocal> {
     use crate::architecture::aarch64::power_interface::halt_machine;
     if actor.generation_counter != token.actor_address().generation_counter()
         || actor.state != State::Waiting
         || actor.queued
     {
-        return;
+        return None;
     }
     let Some(current_core) = current_core_local() else {
         halt_machine();
     };
     let selected_core = choose_enqueue_core(current_core, actor.last_core_index);
+    #[cfg(feature = "benchmark")]
+    let selected_core =
+        benchmark::placement(token.actor_address().slot_index() as usize).unwrap_or(selected_core);
     let Some(inbox) = actor.inbox.as_mut() else {
         halt_machine();
     };
@@ -549,7 +580,7 @@ pub fn wake_inbox_actor(
         halt_machine();
     }
     if !inbox.claim_wake(token) {
-        return;
+        return None;
     }
     actor.transition_to(State::Runnable);
     actor.queued = true;
@@ -557,10 +588,11 @@ pub fn wake_inbox_actor(
         halt_machine();
     }
     selected_core.publish_queue_length(queue.length());
-    drop(queue);
-    crate::architecture::aarch64::interrupt_controller::request_reschedule(
-        selected_core.core_index(),
-    );
+    // Do not suppress a direct handoff. Only remote producers share an SGI.
+    if selected_core.core_index() != current_core.core_index() && !queue.claim_inbox_interrupt() {
+        return None;
+    }
+    Some(selected_core)
 }
 
 /// Dispatches after an inbox wait relinquished this core under the actor lock.
@@ -574,14 +606,30 @@ pub fn pick_next_after_wait(core: &CoreLocal) -> usize {
 /// Dispatches published local work without rearming the timer or counting a tick.
 #[must_use]
 pub fn on_reschedule_interrupt(interrupted_frame_address: usize) -> usize {
+    dispatch_wake(interrupted_frame_address, true)
+}
+
+/// Local syscall dispatch leaves the notification gate for the real interrupt.
+#[must_use]
+pub(crate) fn dispatch_local_wake(interrupted_frame_address: usize) -> usize {
+    dispatch_wake(interrupted_frame_address, false)
+}
+
+fn dispatch_wake(interrupted_frame_address: usize, interrupt: bool) -> usize {
     let Some(core_local) = current_core_local() else {
         return interrupted_frame_address;
+    };
+    let has_work = {
+        let mut queue = core_local.queue().lock();
+        if interrupt {
+            queue.acknowledge_inbox_interrupt();
+        }
+        !queue.is_empty()
     };
     if let Some(next_frame) = end_current_actor_if_requested(core_local) {
         return next_frame;
     }
-    // Polling-driver notifications need only return from WFI when no work waits.
-    if core_local.queue().lock().is_empty() {
+    if !has_work {
         return interrupted_frame_address;
     }
     schedule(core_local, interrupted_frame_address, false)

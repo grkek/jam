@@ -11,3 +11,6 @@ foundation.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+remote = []

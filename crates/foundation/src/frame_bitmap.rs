@@ -88,6 +88,50 @@ impl<'storage> FrameBitmap<'storage> {
         None
     }
 
+    /// Claims a complete run of adjacent frames, returning its first index.
+    ///
+    /// Zero-length and unsatisfied requests leave the bitmap and search hint unchanged.
+    pub fn allocate_contiguous(&mut self, count: usize) -> Option<usize> {
+        if count == 0 || count > self.free_frame_count {
+            return None;
+        }
+        if count == 1 {
+            return self.allocate();
+        }
+
+        let hint = self.search_start_word * BITS_PER_WORD;
+        // A run may straddle the hint, but cannot wrap from the end of RAM to its start.
+        // On the second pass include enough overlap for a run starting just before the hint.
+        let first = self
+            .find_free_run(hint, self.frame_count, count)
+            .or_else(|| {
+                let end = hint.saturating_add(count - 1).min(self.frame_count);
+                self.find_free_run(0, end, count)
+            })?;
+
+        // Exclusive access keeps the run free between discovery and commitment.
+        self.mark_used_range(first, count);
+        self.search_start_word = (first + count - 1) / BITS_PER_WORD;
+        Some(first)
+    }
+
+    /// Scans a physical interval without consuming partial runs next to reservations.
+    fn find_free_run(&self, start: usize, end: usize, count: usize) -> Option<usize> {
+        let mut consecutive = 0;
+        for index in start..end {
+            let word = self.storage.get(index / BITS_PER_WORD)?;
+            if word & (1_u64 << (index % BITS_PER_WORD)) != 0 {
+                consecutive = 0;
+            } else {
+                consecutive += 1;
+                if consecutive == count {
+                    return Some(index + 1 - count);
+                }
+            }
+        }
+        None
+    }
+
     /// Returns a frame to the free set.
     ///
     /// # Errors
@@ -190,5 +234,43 @@ mod tests {
     fn storage_that_is_too_small_is_refused() {
         let mut storage = [0_u64; 1];
         assert!(FrameBitmap::new(&mut storage, TRACKED_FRAME_COUNT).is_none());
+    }
+
+    #[test]
+    fn chunks_skip_reservations_and_leave_short_runs_available() {
+        let mut storage = [0; 2];
+        let mut bitmap = FrameBitmap::new(&mut storage, 80).unwrap();
+        bitmap.mark_used_range(0, 55);
+        bitmap.mark_used_range(60, 2);
+        assert_eq!(bitmap.allocate_contiguous(11), Some(62));
+        assert_eq!(bitmap.free_frame_count(), 12);
+        assert_eq!(bitmap.allocate_contiguous(7), Some(73));
+        assert_eq!(bitmap.allocate_contiguous(5), Some(55));
+        assert_eq!(bitmap.allocate(), None);
+    }
+
+    #[test]
+    fn fragmented_failure_never_joins_opposite_ends_or_loses_frames() {
+        let mut storage = [0; 2];
+        let mut bitmap = FrameBitmap::new(&mut storage, 70).unwrap();
+        bitmap.mark_used_range(3, 64);
+        for count in [0, 4, usize::MAX] {
+            assert_eq!(bitmap.allocate_contiguous(count), None);
+            assert_eq!(bitmap.free_frame_count(), 6);
+        }
+        assert_eq!(bitmap.allocate_contiguous(3), Some(0));
+        assert_eq!(bitmap.allocate_contiguous(3), Some(67));
+        assert_eq!(bitmap.free_frame_count(), 0);
+    }
+
+    #[test]
+    fn a_released_frame_can_complete_a_run_across_the_search_hint() {
+        let mut storage = [0; 2];
+        let mut bitmap = FrameBitmap::new(&mut storage, 70).unwrap();
+        bitmap.mark_used_range(0, 59);
+        bitmap.mark_used_range(64, 1);
+        bitmap.free(64).unwrap();
+        assert_eq!(bitmap.allocate_contiguous(11), Some(59));
+        assert_eq!(bitmap.free_frame_count(), 0);
     }
 }

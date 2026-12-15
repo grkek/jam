@@ -9,6 +9,10 @@ publish.workspace = true
 [dependencies]
 foundation.workspace = true
 runtime.workspace = true
+strand.workspace = true
+
+[features]
+recovery = []
 
 [lints]
 workspace = true

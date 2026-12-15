@@ -15,7 +15,12 @@ use crate::{
         early_console::EarlyConsole, memory_management_unit::actor_slot_ceiling,
         power_interface::halt_machine,
     },
-    scheduling::scheduler::{notify_polling_actor, wake_inbox_actor},
+    scheduling::{
+        core_local::{CoreLocal, current_core_index},
+        scheduler::{
+            notify_inbox_core, notify_polling_actor, publish_inbox_wake, wake_inbox_actor,
+        },
+    },
     warning,
 };
 use foundation::{
@@ -40,6 +45,36 @@ pub fn tell_actor(
     metadata: MessageMetadata<LocalAddress>,
     payload: &[u8],
 ) -> Result<(), SystemCallStatus> {
+    if let Some(target) = deliver(destination, metadata, payload)? {
+        notify_inbox_core(target);
+    }
+    Ok(())
+}
+
+/// Return true only when the sender must dispatch local work after writing
+/// its syscall result. Remote notifications run outside the destination lock.
+///
+/// # Errors
+/// Propagates the ordinary admission errors.
+pub(crate) fn deliver_from_syscall(
+    destination: LocalAddress,
+    metadata: MessageMetadata<LocalAddress>,
+    payload: &[u8],
+) -> Result<bool, SystemCallStatus> {
+    if let Some(target) = deliver(destination, metadata, payload)? {
+        if target.core_index() == current_core_index() {
+            return Ok(true);
+        }
+        notify_inbox_core(target);
+    }
+    Ok(false)
+}
+
+fn deliver(
+    destination: LocalAddress,
+    metadata: MessageMetadata<LocalAddress>,
+    payload: &[u8],
+) -> Result<Option<&'static CoreLocal>, SystemCallStatus> {
     let slot_index = destination.slot_index() as usize;
     if slot_index >= actor_slot_ceiling() {
         return Err(SystemCallStatus::MalformedAddress);
@@ -80,23 +115,20 @@ pub fn tell_actor(
         match inbox.send(envelope) {
             Ok(SendEffect::Enqueued) => {
                 notify_polling_actor(actor);
-                Ok(())
+                Ok(None)
             }
-            Ok(SendEffect::Wake(token)) => {
-                wake_inbox_actor(actor, token);
-                Ok(())
-            }
+            Ok(SendEffect::Wake(token)) => Ok(publish_inbox_wake(actor, token)),
             Err((error, envelope)) => {
                 outstanding = Some(envelope);
                 if error == SendError::Closed {
-                    Ok(())
+                    Ok(None)
                 } else {
                     Err(SystemCallStatus::BudgetExhausted)
                 }
             }
         }
     })
-    .unwrap_or(Ok(()));
+    .unwrap_or(Ok(None));
 
     if let Some(envelope) = outstanding {
         release_message(envelope.descriptor);
@@ -144,6 +176,7 @@ pub fn tell_farewell(
             return false;
         }
         actor.farewell_commitments -= 1;
+        actor.farewells_in_flight += 1;
         true
     })
     .unwrap_or(false);
@@ -155,21 +188,20 @@ pub fn tell_farewell(
         MESSAGE_POOL
             .lock()
             .allocate_reserved::<LocalAddress>(destination, &payload, []);
-    let (handle, charge) = match allocation {
-        Ok(allocated) => allocated,
+    let mut outstanding = match allocation {
+        Ok((handle, charge)) => {
+            let metadata = MessageMetadata {
+                sender: KERNEL_ADDRESS,
+                tag: FAREWELL_TAG,
+                correlation: 0,
+            };
+            Some(Envelope::new(metadata, handle, charge))
+        }
         Err(_) => {
-            // The reservation was not there to spend, which the accounting should make
-            // impossible. Give back the one this commitment still holds.
             MESSAGE_POOL.lock().unreserve(1);
-            return Err(SystemCallStatus::BudgetExhausted);
+            None
         }
     };
-    let metadata = MessageMetadata {
-        sender: KERNEL_ADDRESS,
-        tag: FAREWELL_TAG,
-        correlation: 0,
-    };
-    let mut outstanding = Some(Envelope::new(metadata, handle, charge));
 
     let result = with_control_block(slot_index, |actor| {
         if actor.generation_counter != destination.generation_counter()
@@ -177,11 +209,14 @@ pub fn tell_farewell(
         {
             return Err(SystemCallStatus::MalformedAddress);
         }
+        // Retire the claim and enqueue under one actor lock. An ended generation
+        // has already discarded its accounting and must never be touched here.
+        actor.farewells_in_flight -= 1;
         let Some(inbox) = actor.inbox.as_mut() else {
             halt_machine();
         };
         let Some(envelope) = outstanding.take() else {
-            halt_machine();
+            return Err(SystemCallStatus::BudgetExhausted);
         };
         match inbox.send_priority(envelope) {
             Ok(SendEffect::Enqueued) => {

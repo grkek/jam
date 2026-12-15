@@ -135,17 +135,31 @@ pub fn initialise_frame_allocator(
 impl FrameAllocator {
     /// Takes a free frame and returns its physical address.
     pub fn allocate_frame(&mut self) -> Option<usize> {
-        let frame_index = self.bitmap.allocate()?;
-        let frame_address = self
-            .memory_base_address
-            .checked_add(frame_index.checked_mul(FRAME_BYTE_COUNT)?)?;
-        assert!(
-            !self
-                .physical_memory_plan
-                .is_protected_frame(frame_address as u64),
-            "BUG: allocator allocated protected frame {frame_address:#x}"
-        );
-        Some(frame_address)
+        self.allocate_contiguous_frames(1)
+    }
+
+    /// Claims adjacent physical frames or leaves the allocator unchanged if none fit.
+    ///
+    /// # Panics
+    ///
+    /// A protected frame in the returned run indicates corrupt allocator bookkeeping.
+    pub fn allocate_contiguous_frames(&mut self, count: usize) -> Option<usize> {
+        // Validate address arithmetic before the bitmap commits any frames.
+        let managed_bytes = self.bitmap.frame_count().checked_mul(FRAME_BYTE_COUNT)?;
+        self.memory_base_address.checked_add(managed_bytes)?;
+
+        let first = self.bitmap.allocate_contiguous(count)?;
+        let first_address = self.memory_base_address + first * FRAME_BYTE_COUNT;
+        for offset in 0..count {
+            let frame_address = first_address + offset * FRAME_BYTE_COUNT;
+            assert!(
+                !self
+                    .physical_memory_plan
+                    .is_protected_frame(frame_address as u64),
+                "BUG: allocator allocated protected frame {frame_address:#x}"
+            );
+        }
+        Some(first_address)
     }
 
     /// Returns a frame to the allocator.

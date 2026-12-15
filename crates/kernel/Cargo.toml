@@ -15,8 +15,14 @@ bench = false
 [dependencies]
 foundation.workspace = true
 pl011_console = { path = "../../services/drivers/pl011_console" }
+virtio_network = { path = "../../services/drivers/virtio_network", optional = true }
 
 [features]
+remote = ["ethernet"]
+swim = ["ethernet"]
+discovery = []
+ethernet = ["discovery", "dep:virtio_network"]
+benchmark = []
 console = []
 guard-page-fault-test = []
 raspberry-pi-4 = []

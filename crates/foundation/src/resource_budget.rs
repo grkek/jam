@@ -7,22 +7,16 @@
 use crate::physical_memory::PHYSICAL_FRAME_BYTE_COUNT;
 
 /// Maximum number of simultaneously allocated kernel messages (the shared message pool).
-pub const MAXIMUM_POOL_MESSAGE_COUNT: usize = 128;
+pub const MAXIMUM_POOL_MESSAGE_COUNT: usize = 1024;
 
 /// Maximum payload bytes in one kernel-owned message.
 pub const MAXIMUM_MESSAGE_PAYLOAD_BYTE_COUNT: usize = crate::messaging::MAXIMUM_PAYLOAD_BYTE_COUNT;
 
-/// Maximum number of messages one actor's inbox may hold at once, including a message currently
-/// leased for copy-out. Bounds per-actor descriptor storage and the O(n) scans in selective
-/// receive.
-pub const MAXIMUM_INBOX_MESSAGE_COUNT: usize = 64;
+/// Maximum number of inbox messages, including reserved farewells.
+pub const MAXIMUM_INBOX_MESSAGE_COUNT: usize = 512;
 
-/// Maximum resident bytes one actor's inbox may be charged, in the same units as
-/// `MessageCharge` (message-pool slot plus envelope per message).
-///
-/// A second quota alongside [`MAXIMUM_INBOX_MESSAGE_COUNT`]: whichever limit is reached first
-/// rejects further sends with `SendError::BudgetExceeded` or `Full`.
-pub const MAXIMUM_INBOX_BYTE_COUNT: usize = 256 * 1024;
+/// Maximum resident bytes charged to an individual inbox.
+pub const MAXIMUM_INBOX_BYTE_COUNT: usize = 3 * 1024 * 1024;
 
 /// The inbox byte budget is stored as a `u32` in [`ResourceBudget`].
 const _: () = assert!(MAXIMUM_INBOX_BYTE_COUNT <= u32::MAX as usize);
@@ -466,17 +460,20 @@ mod tests {
     /// Large message charges lower the message count so the byte ceiling is still respected.
     #[test]
     fn inbox_byte_ceiling_limits_message_count_for_large_charges() {
-        // 256 KiB / 8 KiB = 32 messages, fewer than the 64-message ceiling.
+        // Force the byte ceiling to bind even when the configured inbox size changes.
+        let charge = MAXIMUM_INBOX_BYTE_COUNT.div_ceil(32);
         let capacity = Capacity {
-            message_charge_byte_count: 8 * 1024,
+            message_charge_byte_count: charge,
             ..CAPACITY
         };
         let budget = Limit::derive(capacity).unwrap().budget;
 
-        assert_eq!(budget.inbox_message_budget, 32);
+        let count = usize::try_from(budget.inbox_message_budget).unwrap();
+        assert_eq!(count, MAXIMUM_INBOX_BYTE_COUNT / charge);
+        assert!(count < capacity.inbox_message_capacity);
         assert_eq!(
-            u128::from(budget.inbox_byte_budget),
-            widen_to_u128(MAXIMUM_INBOX_BYTE_COUNT)
+            usize::try_from(budget.inbox_byte_budget).unwrap(),
+            count * charge
         );
     }
 
@@ -516,7 +513,9 @@ mod tests {
         let budget = Limit::derive(CAPACITY).unwrap().budget;
         assert_eq!(
             usize::try_from(budget.staging_queue_message_budget).unwrap(),
-            MAXIMUM_INBOX_MESSAGE_COUNT / INBOX_MESSAGE_COUNT_PER_STAGING_SLOT
+            (usize::try_from(budget.inbox_message_budget).unwrap()
+                / INBOX_MESSAGE_COUNT_PER_STAGING_SLOT)
+                .max(1)
         );
 
         let single_message_capacity = Capacity {

@@ -9,14 +9,22 @@ publish.workspace = true
 [dependencies]
 foundation.workspace = true
 runtime.workspace = true
-strand = { workspace = true, optional = true }
+strand.workspace = true
+registry = { path = "../registry" }
+observatory = { path = "../observatory" }
+distribution = { path = "../distribution", optional = true }
 
 [[bin]]
 name = "genesis"
 path = "src/main.rs" # Or "src/bin/genesis.rs" if your binary entry point is there
 
 [features]
-stress = ["dep:strand"]
+remote = ["discovery", "runtime/remote"]
+swim = ["discovery","runtime/remote"]
+discovery = ["dep:distribution"]
+benchmark = []
+stress = []
+recovery = ["observatory/recovery"]
 
 [lints]
 workspace = true

@@ -27,6 +27,8 @@ pub struct Queue {
     capacity: usize,
     head: usize,
     length: usize,
+    /// Protected by the same queue lock as the runnable addresses.
+    inbox_interrupt_pending: bool,
 }
 
 impl Queue {
@@ -38,6 +40,7 @@ impl Queue {
             capacity: 0,
             head: 0,
             length: 0,
+            inbox_interrupt_pending: false,
         }
     }
 
@@ -57,6 +60,17 @@ impl Queue {
         let frame_count = self.entries.initialise(frame_allocator, capacity)?;
         self.capacity = capacity;
         Ok(frame_count)
+    }
+
+    /// The first remote publisher sends an interrupt on behalf of the burst.
+    pub(super) fn claim_inbox_interrupt(&mut self) -> bool {
+        !core::mem::replace(&mut self.inbox_interrupt_pending, true)
+    }
+
+    /// Clear before testing the queue, under its lock. Any later remote
+    /// publisher can signal the core again, even if this interrupt finds no work.
+    pub(super) fn acknowledge_inbox_interrupt(&mut self) {
+        self.inbox_interrupt_pending = false;
     }
 
     /// Number of entries the queue can hold.
@@ -152,6 +166,7 @@ mod tests {
             capacity: 7,
             head: 5,
             length: 0,
+            inbox_interrupt_pending: false,
         };
         assert_eq!(queue.ring_index(0), 5);
         assert_eq!(queue.ring_index(1), 6);

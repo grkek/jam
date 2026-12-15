@@ -49,7 +49,7 @@ use crate::{
 /// zero because generations start at one.
 static GENESIS: AtomicU64 = AtomicU64::new(0);
 
-/// Records which actor is Genesis: the one that may terminate any actor and adopts detached ones.
+/// Records which actor is Genesis: the supervisor that adopts detached actors.
 pub fn designate_genesis(address: LocalAddress) {
     GENESIS.store(pack_local_address(address), Ordering::Release);
 }
@@ -164,6 +164,15 @@ pub fn announce_exit(address: LocalAddress, cause: Cause) {
     // The ending actor will never receive the farewells those slots were set aside for.
     MESSAGE_POOL.lock().unreserve(legacy.commitments);
 
+    // Revoke the old incarnation before its watcher can start a replacement.
+    if genesis_address() == Some(address) {
+        let _ = GENESIS.compare_exchange(
+            pack_local_address(address),
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
     let notice = FarewellNotice {
         actor: address,
         cause,

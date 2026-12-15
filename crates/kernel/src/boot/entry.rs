@@ -40,7 +40,7 @@ use crate::{
         },
         kernel_image::{kernel_image_end_address, kernel_image_start_address},
         kernel_map::enable_kernel_address_space,
-        kernel_stack::initialise_kernel_stacks,
+        kernel_stack::KERNEL_STACK_BYTE_COUNT,
         user_memory::run_user_mapping_self_test,
     },
     platform::current::initialise_console_hardware,
@@ -312,15 +312,10 @@ fn build_actor_storage(
         Err(error) => fatal!(conduit, "Fatal: actor table unusable: {error:?}"),
     }
 
-    // Every actor slot needs a kernel stack, so they are built with the table.
-    match initialise_kernel_stacks(frame_allocator, limit.maximum_actors) {
-        Ok(frame_count) => information!(
-            EarlyConsole,
-            "Kernel stacks built: {} stacks in {frame_count} frames",
-            limit.maximum_actors
-        ),
-        Err(error) => fatal!(conduit, "Fatal: kernel stacks unusable: {error:?}"),
-    }
+    information!(
+        EarlyConsole,
+        "Kernel stacks allocated on spawn: {KERNEL_STACK_BYTE_COUNT} bytes per live actor"
+    );
 
     // Every core can hold every actor in its run queue, so the queues are built with the table.
     match initialise_queues(frame_allocator, limit.maximum_actors) {
@@ -377,8 +372,15 @@ fn initialise_user_land(conduit: Option<PowerStateCoordinationInterfaceConduit>)
     power_off_or_park(conduit)
 }
 
+/// Run a bounded measurement plan in place of normal userland.
+#[cfg(feature = "benchmark")]
+fn initialise_user_land(conduit: Option<PowerStateCoordinationInterfaceConduit>) -> ! {
+    super::benchmark::run();
+    power_off_or_park(conduit)
+}
+
 /// Starts the current user land.
-#[cfg(not(feature = "stress"))]
+#[cfg(not(any(feature = "stress", feature = "benchmark")))]
 fn initialise_user_land(conduit: Option<PowerStateCoordinationInterfaceConduit>) -> ! {
     use crate::architecture::aarch64::processor::wait_for_event;
 

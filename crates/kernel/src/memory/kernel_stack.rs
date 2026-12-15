@@ -1,159 +1,86 @@
-//! Kernel stacks for actors that run in kernel mode, one per actor slot.
-//!
-//! The stacks are built at boot from physical frames, so their number follows the actor table.
+//! Each live actor owns a contiguous kernel stack from spawn through final reclamation.
+//! A parked actor keeps its saved trap frame here. Free slots own no stack frames.
 
 use crate::{
     architecture::aarch64::exceptions::TrapFrame,
     memory::{
         address_translation::physical_to_virtual,
-        frame_allocator::FrameAllocator,
-        paged_directory::{DirectoryError, PagedDirectory},
+        frame_allocator::{FRAME_BYTE_COUNT, FrameAllocator},
     },
 };
 
-const FRAME_BYTE_COUNT: usize = 4096;
-
-/// Size of each actor's kernel stack.
+/// Size of each live actor's kernel stack.
 pub const KERNEL_STACK_BYTE_COUNT: usize = 16 * 1024;
-/// Physically adjacent frames behind one stack.
 const FRAMES_PER_STACK: usize = KERNEL_STACK_BYTE_COUNT / FRAME_BYTE_COUNT;
-/// Saved state for EL1 using its own stack pointer, with interrupts enabled.
 const SAVED_STATE_EL1_WITH_INTERRUPTS: u64 = 0b0101;
-/// Saved state for EL0 using SP_EL0, with interrupts enabled.
 const SAVED_STATE_EL0_WITH_INTERRUPTS: u64 = 0b0000;
 
-const _: () = assert!(
-    KERNEL_STACK_BYTE_COUNT % FRAME_BYTE_COUNT == 0 && KERNEL_STACK_BYTE_COUNT % 16 == 0,
-    "a kernel stack must be a whole number of frames and 16-byte aligned"
-);
+const _: () = assert!(KERNEL_STACK_BYTE_COUNT % FRAME_BYTE_COUNT == 0);
+const _: () = assert!(size_of::<TrapFrame>() <= KERNEL_STACK_BYTE_COUNT);
+const _: () = assert!(size_of::<TrapFrame>() % 16 == 0 && FRAME_BYTE_COUNT % 16 == 0);
 
-/// Base address of every stack. The stacks themselves come from the frame allocator.
-static STACK_DIRECTORY: PagedDirectory = PagedDirectory::new();
-
-/// Why the kernel stacks could not be built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StackError {
-    /// The stack directory could not be built.
-    Directory(DirectoryError),
-    /// The physical frame allocator ran out of frames.
-    OutOfFrames,
+/// Exclusive ownership of one stack. Its base is independent of the saved stack pointer.
+#[must_use = "retain the stack in the actor or release it before abandoning the spawn"]
+pub struct KernelStack {
+    physical_base: usize,
 }
 
-/// Takes the frames of one stack and returns the address of the first.
-///
-/// Free RAM is not always one block: a protected region such as the device tree blob can sit in
-/// the middle of it and split a run of frames partway through a stack. When the next frame is
-/// not adjacent, the partial run is abandoned and a new run starts at that frame.
-///
-/// Abandoned frames are not freed, because the allocator would hand them straight back and the
-/// search would never move past the protected region. They are added to `discarded_frame_count`
-/// so the caller can account for every frame this took.
-fn allocate_stack_frames(
-    frame_allocator: &mut FrameAllocator,
-    discarded_frame_count: &mut usize,
-) -> Result<usize, StackError> {
-    let mut first_frame = frame_allocator
-        .allocate_frame()
-        .ok_or(StackError::OutOfFrames)?;
-    let mut run_frame_count = 1;
+impl KernelStack {
+    /// Claims a complete run or leaves the frame allocator unchanged.
+    pub fn allocate(allocator: &mut FrameAllocator) -> Option<Self> {
+        let physical_base = allocator.allocate_contiguous_frames(FRAMES_PER_STACK)?;
+        Some(Self { physical_base })
+    }
 
-    while run_frame_count < FRAMES_PER_STACK {
-        let frame = frame_allocator
-            .allocate_frame()
-            .ok_or(StackError::OutOfFrames)?;
-        if frame == first_frame + run_frame_count * FRAME_BYTE_COUNT {
-            run_frame_count += 1;
-        } else {
-            *discarded_frame_count += run_frame_count;
-            first_frame = frame;
-            run_frame_count = 1;
+    /// Checks the entire saved frame before dispatch dereferences it.
+    #[must_use]
+    pub fn contains_frame(&self, address: usize) -> bool {
+        let base = physical_to_virtual(self.physical_base);
+        address % 16 == 0
+            && address.wrapping_sub(base) <= KERNEL_STACK_BYTE_COUNT - size_of::<TrapFrame>()
+    }
+
+    /// Clears a newly allocated stack and installs the first trap frame.
+    /// A user stack selects EL0. A kernel actor resumes at EL1 on this stack.
+    pub fn prepare(&mut self, entry_point: usize, user_stack_top: Option<usize>) -> usize {
+        let base = physical_to_virtual(self.physical_base);
+        let frame_address = base + KERNEL_STACK_BYTE_COUNT - size_of::<TrapFrame>();
+        let frame = TrapFrame {
+            general_registers: [0; 31],
+            exception_link_register: entry_point as u64,
+            saved_program_status_register: if user_stack_top.is_some() {
+                SAVED_STATE_EL0_WITH_INTERRUPTS
+            } else {
+                SAVED_STATE_EL1_WITH_INTERRUPTS
+            },
+            exception_syndrome_register: 0,
+            fault_address_register: 0,
+            vector_index: 0,
+            stack_pointer_el0: user_stack_top.unwrap_or_default() as u64,
+            _padding: 0,
+        };
+        // SAFETY: The allocator granted exclusive, contiguous, direct-mapped frames.
+        // No core can resume this unpublished stack. The frame fits and is aligned.
+        unsafe {
+            core::ptr::write_bytes(base as *mut u8, 0, KERNEL_STACK_BYTE_COUNT);
+            (frame_address as *mut TrapFrame).write(frame);
+        }
+        frame_address
+    }
+
+    /// Returns an unpublished or quiescent stack. The caller must have removed
+    /// its saved frame from the actor before any of these pages can be reused.
+    ///
+    /// # Panics
+    ///
+    /// An unallocated or protected page indicates corrupted ownership.
+    pub fn release(self, allocator: &mut FrameAllocator) {
+        for offset in 0..FRAMES_PER_STACK {
+            let address = self.physical_base + offset * FRAME_BYTE_COUNT;
+            assert!(
+                allocator.free_frame(address).is_ok(),
+                "invalid kernel stack frame {address:#x}"
+            );
         }
     }
-
-    Ok(first_frame)
-}
-
-/// Builds `stack_count` kernel stacks and returns how many frames they took, including any
-/// frames abandoned next to protected regions.
-///
-/// Call once at boot, while the caller still owns the frame allocator and before the first spawn.
-/// Frames already taken are not returned on failure, because boot treats that as fatal.
-///
-/// # Errors
-///
-/// Returns [`StackError`] when the directory cannot be built or the frame allocator
-/// runs out of frames.
-pub fn initialise_kernel_stacks(
-    frame_allocator: &mut FrameAllocator,
-    stack_count: usize,
-) -> Result<usize, StackError> {
-    let directory_frame_count = STACK_DIRECTORY
-        .initialise(frame_allocator, stack_count)
-        .map_err(StackError::Directory)?;
-    let mut discarded_frame_count = 0_usize;
-
-    for stack_index in 0..stack_count {
-        let frame_address = allocate_stack_frames(frame_allocator, &mut discarded_frame_count)?;
-        let base_address = physical_to_virtual(frame_address) as usize;
-        STACK_DIRECTORY.set(stack_index, base_address);
-    }
-
-    Ok(directory_frame_count + stack_count * FRAMES_PER_STACK + discarded_frame_count)
-}
-
-/// The highest address of the stack belonging to `slot_index`.
-#[must_use]
-pub fn stack_top_address(slot_index: usize) -> Option<usize> {
-    Some(STACK_DIRECTORY.get(slot_index)? + KERNEL_STACK_BYTE_COUNT)
-}
-
-/// Writes an EL0 frame with the user PC and stack.
-#[must_use]
-pub fn prepare_first_user_frame(
-    slot_index: usize,
-    entry_point_address: usize,
-    user_stack_top: usize,
-) -> Option<usize> {
-    let frame_address = stack_top_address(slot_index)? - size_of::<TrapFrame>();
-    let general_registers = [0; 31];
-
-    let frame = TrapFrame {
-        general_registers,
-        exception_link_register: entry_point_address as u64,
-        saved_program_status_register: SAVED_STATE_EL0_WITH_INTERRUPTS,
-        exception_syndrome_register: 0,
-        fault_address_register: 0,
-        vector_index: 0,
-        stack_pointer_el0: user_stack_top as u64,
-        _padding: 0,
-    };
-    // SAFETY: same as prepare_first_frame — slot stack is unused and 16-byte aligned.
-    unsafe {
-        core::ptr::write(frame_address as *mut TrapFrame, frame);
-    }
-    Some(frame_address)
-}
-
-/// Writes the frame a new actor resumes from at the top of its stack and returns its address.
-///
-/// Resuming that frame starts execution at `entry_point_address` on this stack.
-#[must_use]
-pub fn prepare_first_frame(slot_index: usize, entry_point_address: usize) -> Option<usize> {
-    let frame_address = stack_top_address(slot_index)? - size_of::<TrapFrame>();
-    let frame = TrapFrame {
-        general_registers: [0; 31],
-        exception_link_register: entry_point_address as u64,
-        saved_program_status_register: SAVED_STATE_EL1_WITH_INTERRUPTS,
-        exception_syndrome_register: 0,
-        fault_address_register: 0,
-        vector_index: 0,
-        stack_pointer_el0: 0,
-        _padding: 0,
-    };
-    // SAFETY: The address lies inside this slot's stack, which nothing uses yet. The stack top is
-    // 16-byte aligned and the frame size is a multiple of 16, so the frame is aligned for writing.
-    unsafe {
-        core::ptr::write(frame_address as *mut TrapFrame, frame);
-    }
-    Some(frame_address)
 }
