@@ -1,7 +1,8 @@
-//! EL0 `ping` executable that periodically sends ping frames to `genesis`.
+//! EL0 `ping` executable that periodically sends ping frames to `genesis` using strands.
 //!
-//! Expects an initial [`START`] message from `genesis`, then sends a [`PING`] frame
-//! every 5 seconds with an incrementing sequence number.
+//! Expects an initial [`START`] message from `genesis`, then runs two cooperative strands:
+//! - A ping strand that sends a [`PING`] frame every second with an incrementing sequence number.
+//! - A pong strand that consumes [`PONG`] replies delivered from the actor inbox.
 
 #![no_std]
 #![no_main]
@@ -10,15 +11,22 @@ use foundation::{
     address::LocalAddress,
     messaging::MAXIMUM_RECORD_BYTE_COUNT,
     system_call_status::SystemCallStatus,
-    user_land::START,
-    user_land::{PING, PONG},
+    user_land::{PING, PONG, START},
 };
 use runtime::{
     execution::{monotonic_nanoseconds, yield_execution},
     inbox::{self, MessageSelector},
 };
+use strand::{
+    address::{Envelope, StrandAddress},
+    executor::{Executor, ExecutorConfig, Failure, Slice, StrandOptions},
+    mailbox::Selector,
+};
 
 const INTERVAL_NANOSECONDS: u64 = 1_000_000_000;
+const STRAND_LIMIT: usize = 2;
+const OUTBOX_CAPACITY: usize = 8;
+const STRAND_POLL_BUDGET: usize = 64;
 
 fn fail() -> ! {
     // SAFETY: Intentional illegal instruction raises the actor-local failure path.
@@ -31,16 +39,35 @@ fn require<ResultValue, ErrorValue>(result: Result<ResultValue, ErrorValue>) -> 
     result.unwrap_or_else(|_| fail())
 }
 
-fn drain_pongs(genesis_actor: LocalAddress, record_buffer: &mut [u8]) {
-    let pong_selector = MessageSelector {
-        sender: Some(genesis_actor),
-        tag: Some(PONG),
-        correlation: None,
-    };
+fn drain_outbound(executor: &mut Executor) {
+    while let Some(outbound_message) = executor.next_outbound() {
+        require(inbox::tell_actor(
+            outbound_message.actor,
+            outbound_message.tag,
+            0,
+            &outbound_message.payload,
+        ));
+    }
+}
 
+fn drain_pongs(
+    executor: &mut Executor,
+    pong_selector: MessageSelector,
+    destination: StrandAddress,
+    record_buffer: &mut [u8],
+) {
     loop {
         match inbox::receive_message(pong_selector, record_buffer) {
-            Ok(_) => {}
+            Ok(received_message) => {
+                require(executor.deliver(
+                    Envelope {
+                        destination,
+                        sender: StrandAddress::NONE,
+                    },
+                    received_message.tag,
+                    received_message.payload,
+                ));
+            }
             Err(messaging_error) if messaging_error.status == SystemCallStatus::WouldBlock => {
                 return;
             }
@@ -49,26 +76,58 @@ fn drain_pongs(genesis_actor: LocalAddress, record_buffer: &mut [u8]) {
     }
 }
 
-fn sleep_nanoseconds(duration_nanoseconds: u64) {
-    let wake_deadline = require(monotonic_nanoseconds()).saturating_add(duration_nanoseconds);
-    while require(monotonic_nanoseconds()) < wake_deadline {
-        require(yield_execution());
-    }
-}
-
 fn run_ping(genesis_actor: LocalAddress, record_buffer: &mut [u8]) -> ! {
-    let mut sequence_number = 1_u64;
+    let mut executor = Executor::new(ExecutorConfig {
+        strand_limit: STRAND_LIMIT,
+        outbox_limit: OUTBOX_CAPACITY,
+    });
+
+    let _ping_strand = require(executor.spawn(StrandOptions::default(), move |context| async move {
+        let mut sequence_number = 1_u64;
+        loop {
+            context
+                .send_to_actor(genesis_actor, None, PING, &sequence_number.to_le_bytes())
+                .map_err(|_| Failure { code: 1 })?;
+            context.sleep(INTERVAL_NANOSECONDS).await;
+            sequence_number = sequence_number.wrapping_add(1);
+        }
+    }));
+
+    let pong_strand = require(executor.spawn(StrandOptions::default(), |context| async move {
+        loop {
+            let _pong_message = context.receive(Selector::tagged(PONG)).await;
+        }
+    }));
+
+    let pong_selector = MessageSelector {
+        sender: Some(genesis_actor),
+        tag: Some(PONG),
+        correlation: None,
+    };
 
     loop {
-        require(inbox::tell_actor(
-            genesis_actor,
-            PING,
-            sequence_number,
-            &sequence_number.to_le_bytes(),
-        ));
-        drain_pongs(genesis_actor, record_buffer);
-        sleep_nanoseconds(INTERVAL_NANOSECONDS);
-        sequence_number = sequence_number.wrapping_add(1);
+        let current_nanoseconds = require(monotonic_nanoseconds());
+        let execution_slice = executor.run(current_nanoseconds, STRAND_POLL_BUDGET);
+        drain_outbound(&mut executor);
+        drain_pongs(&mut executor, pong_selector, pong_strand, record_buffer);
+
+        match execution_slice {
+            Slice::Busy => {}
+            Slice::Idle {
+                next_deadline: Some(wake_deadline),
+            } => {
+                while require(monotonic_nanoseconds()) < wake_deadline {
+                    drain_pongs(&mut executor, pong_selector, pong_strand, record_buffer);
+                    require(yield_execution());
+                }
+            }
+            Slice::Idle {
+                next_deadline: None,
+            } => {
+                require(inbox::await_inbox(pong_selector));
+                drain_pongs(&mut executor, pong_selector, pong_strand, record_buffer);
+            }
+        }
     }
 }
 
