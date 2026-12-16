@@ -6,7 +6,8 @@
 //! successive records need not describe the same instant.
 //!
 //! `ReadCoreCensus`: x0 is a core index, x1 an output pointer, x2 the byte
-//! capacity; x3..x5 must be zero. Success returns the supported core slots in x1.
+//! capacity. Set x3 to 0 for the standard record or 1 for the extra busy-tick
+//! counter. Both x4 and x5 must be zero. Success returns core capacity in x1.
 //! Counters are sampled independently and may differ during concurrent updates.
 //!
 //! `ReadStatistics`: x0 is the output pointer, x1 the byte capacity; x2..x5
@@ -23,6 +24,10 @@ pub const ACTOR_RECORD_WORD_COUNT: usize = 8;
 pub const STATISTICS_RECORD_WORD_COUNT: usize = 10;
 /// Words in the per-core scheduler census record.
 pub const CORE_RECORD_WORD_COUNT: usize = 10;
+/// Extended core census appends ticks that interrupted a scheduled actor.
+pub const EXTENDED_CORE_WORDS: usize = CORE_RECORD_WORD_COUNT + 1;
+/// Bytes in an opt-in extended record.
+pub const EXTENDED_CORE_BYTES: usize = EXTENDED_CORE_WORDS * 8;
 /// Bytes in a core scheduler census record.
 pub const CORE_RECORD_BYTE_COUNT: usize = CORE_RECORD_WORD_COUNT * 8;
 /// Bytes in one actor census record.
@@ -36,7 +41,7 @@ pub const CENSUS_BATCH_BYTE_COUNT: usize =
     MAXIMUM_CENSUS_RECORDS_PER_CALL * ACTOR_RECORD_BYTE_COUNT;
 
 /// Actor record word offsets: version, packed address, state, parent-present,
-/// packed parent, inbox messages, inbox charged bytes, and inbox byte budget.
+/// packed parent, inbox messages, inbox charged bytes, and inbox message ceiling.
 pub type ActorRecord = [u64; ACTOR_RECORD_WORD_COUNT];
 /// Core record word offsets: version, index, online, queued actors, timer ticks,
 /// actor dispatches, steal scans, actors stolen, migrations, idle dispatches.

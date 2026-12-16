@@ -1,4 +1,5 @@
 //! EL0 membership and named application traffic share one encrypted channel per peer.
+use super::spawning;
 use super::{
     ChildId, LocalAddress, Name, ReceivedMessage, Tag, gateway::Gateway, inbox,
     monotonic_nanoseconds, receive, require, send,
@@ -23,9 +24,11 @@ use foundation::{
 use runtime::routing::{decode_received, tell_address, tell_named_actor};
 
 pub(super) const APPLICATION: ChildId = ChildId(5);
+const BACKLOG: Tag = Tag::new(74, 7);
+const QUEUED: Tag = Tag::new(74, 8);
 const TRY: Tag = Tag::new(74, 1);
-const ECHO: Tag = Tag::new(74, 2);
-const REPLY: Tag = Tag::new(74, 3);
+pub(super) const ECHO: Tag = Tag::new(74, 2);
+pub(super) const REPLY: Tag = Tag::new(74, 3);
 const RESULT: Tag = Tag::new(74, 4);
 pub(super) const PLACEMENT: Tag = Tag::new(74, 5);
 pub(super) const PUBLIC_DIRECTORY: Tag = Tag::new(74, 6);
@@ -35,6 +38,8 @@ pub(super) struct Discovery {
     registry: Option<LocalAddress>,
     application: Option<LocalAddress>,
     provider: bool,
+    scaling: super::scaling::Scaling,
+    sampler: super::pressure::Sampler,
     next_snapshot: u64,
     snapshot_at: u64,
     cursor: usize,
@@ -48,6 +53,8 @@ pub(super) struct Discovery {
     previous: [(State, u64); COUNT],
     indirect: u64,
     next_call: u64,
+    trial: Option<u8>,
+    placement: Option<(u64, [u8; 22])>,
     received_path: Option<(u64, usize, (usize, u8))>,
     next_report: u64,
 }
@@ -89,6 +96,20 @@ fn encrypted(
     inbox::tell_actor(parent, DISCOVERY_LINK, 22, &receipt).ok()
 }
 
+fn audit_slots(parent: LocalAddress, bytes: &[u8]) {
+    // This audit uses the private launcher link only.
+    if let ([b'C', stage], Ok([_, _, _, _, _, _, _, _, occupied, _])) =
+        (bytes, runtime::observation::read_statistics())
+    {
+        let mut report = [*stage; 9];
+        report
+            .split_at_mut(1)
+            .1
+            .copy_from_slice(&occupied.to_le_bytes());
+        send(parent, DISCOVERY_LINK, 36, &report);
+    }
+}
+
 fn report_statistics(parent: LocalAddress, membership: &Membership) {
     let stats = membership.statistics();
     let mut report = [0; 64];
@@ -112,6 +133,8 @@ impl Discovery {
             registry: None,
             application: None,
             provider: false,
+            scaling: super::scaling::Scaling::default(),
+            sampler: super::pressure::Sampler::default(),
             next_snapshot: 0,
             snapshot_at: 0,
             cursor: 0,
@@ -125,6 +148,8 @@ impl Discovery {
             previous: [(State::Unknown, 0); COUNT],
             indirect: 0,
             next_call: 0,
+            trial: None,
+            placement: None,
             received_path: None,
             next_report: 0,
         }
@@ -149,7 +174,67 @@ impl Discovery {
             let _ = inbox::tell_actor(genesis, PLACEMENT, u64::from(enabled), &[]);
         }
     }
+    fn lookup(
+        &mut self,
+        parent: LocalAddress,
+        input: &ReceivedMessage<'_>,
+    ) -> Option<[u8; foundation::address::ADDRESS_WIRE_BYTE_COUNT]> {
+        let mesh = self.mesh.as_mut()?;
+        let group = self.membership.as_mut()?;
+        let (name, local) = if input.tag == REMOTE_LOOKUP {
+            (input.payload, None)
+        } else {
+            let (packed, name) = input.payload.split_first_chunk()?;
+            (
+                name,
+                Some(LocalAddress::from_packed(u64::from_le_bytes(*packed))),
+            )
+        };
+        let chosen = match local {
+            Some(actor) => mesh.prefer_remote(group, name, actor),
+            None => mesh.resolve(group, name),
+        };
+        // Private drill evidence is sampled at lookup time, before the reply.
+        if mesh.sparse()
+            && group.station() == 0
+            && Some(input.sender) == self.application
+            && name == SERVICE.as_str().as_bytes()
+        {
+            self.placement = None;
+            if let (Some(far), Some(near)) =
+                (mesh.provider(group, 1, name), mesh.provider(group, 2, name))
+            {
+                if let (Some(_), Some((node, inbox))) = (far.sample, near.sample) {
+                    let mut report = [0; 22];
+                    let (metrics, tail) = report.split_at_mut(6);
+                    let (values, occupancy) = metrics.split_at_mut(5);
+                    values.copy_from_slice(&node);
+                    occupancy.copy_from_slice(&[inbox]);
+                    for (field, value) in tail
+                        .chunks_exact_mut(4)
+                        .zip([near.path, far.path, near.score, far.score])
+                    {
+                        field.copy_from_slice(&value.to_le_bytes());
+                    }
+                    self.placement = Some((0, report));
+                }
+            }
+        }
+        let mut out = [0; LIMIT];
+        if let Some((next, packet)) = mesh.demand(group, name, &mut out) {
+            transmit(parent, next, packet);
+        }
+        chosen.map(|a| Address::Remote(a).to_wire_bytes())
+    }
+
     pub(super) fn route(&mut self, parent: LocalAddress, input: &ReceivedMessage<'_>) -> bool {
+        if self.scaling.route(parent, input) {
+            return true;
+        }
+        if input.tag == spawning::REPORT && Some(input.sender) == self.application {
+            send(parent, DISCOVERY_LINK, 35, input.payload);
+            return true;
+        }
         if input.tag == PUBLIC_DIRECTORY {
             if Some(input.sender) == self.registry
                 && input.correlation > self.snapshot_at
@@ -157,10 +242,11 @@ impl Discovery {
                 && require(monotonic_nanoseconds()).saturating_sub(input.correlation)
                     < 2_000_000_000
             {
-                if let (Some(group), Some(snapshot)) = (
+                if let (Some(group), Some(mut snapshot)) = (
                     &mut self.membership,
                     Exports::decode_bindings(input.payload),
                 ) {
+                    snapshot.pressure = self.sampler.measure(&snapshot);
                     self.local = snapshot;
                     self.snapshot_at = input.correlation;
                     group.publish(input.sender, snapshot);
@@ -168,19 +254,8 @@ impl Discovery {
             }
             return true;
         }
-        if input.tag == REMOTE_LOOKUP {
-            let address = self
-                .membership
-                .as_ref()
-                .and_then(|m| self.mesh.as_ref()?.resolve(m, input.payload))
-                .map(|a| Address::Remote(a).to_wire_bytes());
-            // A working replica must not prevent discovering a cheaper one.
-            if let (Some(mesh), Some(group)) = (&mut self.mesh, &mut self.membership) {
-                let mut out = [0; LIMIT];
-                if let Some((next, packet)) = mesh.demand(group, input.payload, &mut out) {
-                    transmit(parent, next, packet);
-                }
-            }
+        if input.tag == REMOTE_LOOKUP || input.tag == foundation::userland::COMPARE_PROVIDER {
+            let address = self.lookup(parent, input);
             let _ = inbox::tell_actor(
                 input.sender,
                 REMOTE_RESOLVED,
@@ -190,6 +265,14 @@ impl Discovery {
             return true;
         }
         if input.tag == OUTBOUND {
+            // Only the test actor sends the next call after its own name lookup.
+            if Some(input.sender) == self.application {
+                if let Some((id, _)) = &mut self.placement {
+                    if *id == 0 {
+                        *id = input.correlation;
+                    }
+                }
+            }
             if let (Some(membership), Some(mesh)) = (&mut self.membership, &mut self.mesh) {
                 self.gateway.transmit(&self.local, input, |peer, body| {
                     let mut output = [0; LIMIT];
@@ -201,7 +284,8 @@ impl Discovery {
         }
         if input.tag == RESULT && Some(input.sender) == self.application && input.payload.len() == 1
         {
-            let mut report = [0; 20];
+            let mut packet = [0; 42];
+            let (report, evidence) = packet.split_at_mut(20);
             let (base, direction) = report.split_at_mut(9);
             let (id, outcome) = base.split_at_mut(8);
             id.copy_from_slice(&input.correlation.to_le_bytes());
@@ -218,7 +302,12 @@ impl Discovery {
                                 .saturating_sub(id)
                                 .to_le_bytes(),
                         );
-                        send(parent, DISCOVERY_LINK, 8, &report);
+                        if let Some((_, sample)) = self.placement.filter(|(call, _)| *call == id) {
+                            evidence.copy_from_slice(&sample);
+                            send(parent, DISCOVERY_LINK, 8, &packet);
+                        } else {
+                            send(parent, DISCOVERY_LINK, 8, report);
+                        }
                     }
                 }
             } else {
@@ -256,6 +345,24 @@ impl Discovery {
         let now = require(monotonic_nanoseconds());
         match event {
             24 => self.active = true,
+            36 => audit_slots(parent, bytes),
+            37 => self.scaling.configure(bytes),
+            32 | 34 => {
+                self.scaling.configure(bytes);
+                if let Ok(genesis) = inbox::find_actor_by_name(Name::GENESIS.as_str()) {
+                    send(genesis, spawning::CONTROL, 0, bytes);
+                }
+            }
+            33 => {
+                if let [b'T', stage] = bytes {
+                    self.trial = Some(*stage);
+                }
+            }
+            30 => {
+                if let (Some(actor), [b'Q', enabled @ (0 | 1)]) = (self.application, bytes) {
+                    send(actor, BACKLOG, u64::from(*enabled), &[]);
+                }
+            }
             29 => {
                 if let [b'P', enabled @ (0 | 1)] = bytes {
                     self.provider = *enabled == 1;
@@ -350,6 +457,16 @@ impl Discovery {
         if !self.active {
             return;
         }
+        if let Some((next, packet)) = self.scaling.tick(
+            now,
+            mesh,
+            membership,
+            &self.local,
+            self.snapshot_at,
+            &mut output,
+        ) {
+            transmit(parent, next, packet);
+        }
         if now >= self.next_report {
             self.next_report = now.saturating_add(1_000_000_000);
             if mesh.sparse() {
@@ -369,10 +486,14 @@ impl Discovery {
                 let _ = encrypted(mesh, parent, membership, to, frame);
             }
         }
-        if membership.station() == 0 && now >= self.next_call {
+        if (membership.station() == 0 || self.trial.is_some()) && now >= self.next_call {
             self.next_call = now.saturating_add(700_000_000);
             if let Some(application) = self.application {
-                send(application, TRY, now, &[]);
+                match self.trial {
+                    None => send(application, TRY, now, &[]),
+                    Some(0) => (),
+                    Some(stage) => send(application, spawning::TRIAL, now, &[stage]),
+                }
             }
         }
     }
@@ -454,9 +575,45 @@ impl Discovery {
 pub(super) fn application(record: &mut [u8]) -> ! {
     let gateway = require(inbox::find_actor_by_name(SYSTEM_STEWARD.as_str()));
     let mut pending = None;
+    let mut loaded = false;
+    let genesis = require(inbox::find_actor_by_name(Name::GENESIS.as_str()));
+    let mut client = spawning::Client::default();
     loop {
-        let input = receive(record);
+        // During the drill, continue serving the gateway while deferring
+        // low-priority work. The backlog consumes real kernel pool slots.
+        let input = if loaded {
+            require(inbox::await_matching(
+                inbox::MessageSelector {
+                    sender: Some(gateway),
+                    ..Default::default()
+                },
+                record,
+            ))
+        } else {
+            receive(record)
+        };
+        if client.handle(gateway, genesis, &input) {
+            continue;
+        }
         let id = input.correlation;
+        if input.sender == gateway && input.tag == BACKLOG {
+            if id == 1 && !loaded {
+                let own = require(inbox::current_address());
+                let ([_version, _, _, _, _, _, _, capacity], _) = require(
+                    runtime::observation::read_census(u64::from(own.slot_index())),
+                );
+                for sequence in 0..capacity.saturating_mul(3) / 4 {
+                    if inbox::tell_actor(own, QUEUED, sequence, &[]).is_err() {
+                        break;
+                    }
+                }
+            }
+            loaded = id == 1;
+            continue;
+        }
+        if input.tag == QUEUED {
+            continue;
+        }
         if input.sender == gateway && input.tag == TRY {
             pending = match tell_named_actor(SERVICE, ECHO, id, &id.to_le_bytes(), 2_000_000_000) {
                 Ok(target @ Address::Remote(_)) => Some((target, id)),

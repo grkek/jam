@@ -10,6 +10,12 @@ mod discovery;
 mod discovery;
 #[cfg(any(feature = "remote", feature = "swim"))]
 mod gateway;
+#[cfg(feature = "swim")]
+mod pressure;
+#[cfg(feature = "swim")]
+mod scaling;
+#[cfg(feature = "swim")]
+mod spawning;
 use super::fail;
 use foundation::{
     address::LocalAddress,
@@ -55,10 +61,21 @@ impl Spawner for Children {
     type Address = LocalAddress;
     type Error = SystemCallStatus;
     fn spawn(&mut self, id: ChildId) -> Result<LocalAddress, SystemCallStatus> {
-        let child = spawn_actor(lifecycle::GENESIS, SpawnOptions::default())?;
+        let options = SpawnOptions::default();
+        #[cfg(feature = "swim")]
+        let options = if id == spawning::CHILD {
+            SpawnOptions {
+                memory_pages: u64::from(foundation::remote_spawn::WORKER_PAGES),
+                ..options
+            }
+        } else {
+            options
+        };
+        let child = spawn_actor(lifecycle::GENESIS, options)?;
         if let Err(error) = watch_actor(child).and_then(|()| {
             inbox::tell_actor(child, START, u64::from(id.0), &[]).map_err(|e| e.status)
         }) {
+            let _ = lifecycle::unwatch_actor(child);
             let _ = terminate_actor(child);
             return Err(error);
         }
@@ -293,21 +310,52 @@ fn place_echo(tree: &Tree, registry: LocalAddress, enabled: bool) {
     );
 }
 
+fn announce(tree: &Tree, parent: LocalAddress, sequence: u64) {
+    let registry = child(tree, REGISTRY);
+    let observer = child(tree, OBSERVATORY);
+    let mut payload = [0; if cfg!(any(feature = "remote", feature = "swim")) {
+        24
+    } else {
+        16
+    }];
+    let (pair, extra) = payload.split_at_mut(16);
+    #[cfg(not(any(feature = "remote", feature = "swim")))]
+    let _ = extra;
+    #[cfg(any(feature = "remote", feature = "swim"))]
+    extra.copy_from_slice(
+        &child(tree, discovery::APPLICATION)
+            .to_packed()
+            .to_le_bytes(),
+    );
+    let (left, right) = pair.split_at_mut(8);
+    left.copy_from_slice(&registry.to_packed().to_le_bytes());
+    right.copy_from_slice(&observer.to_packed().to_le_bytes());
+    send(parent, READY, sequence, &payload);
+}
+
 fn genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
     #[cfg(any(feature = "remote", feature = "swim"))]
     let mut tree = supervise(&[REGISTRY, OBSERVATORY, discovery::APPLICATION]);
     #[cfg(not(any(feature = "remote", feature = "swim")))]
     let mut tree = supervise(&[REGISTRY, OBSERVATORY]);
+    #[cfg(feature = "swim")]
+    let mut spawns = spawning::Supervisor::default();
     let mut sequence = 1u64;
     probe(&tree, sequence);
     loop {
         let message = receive(record);
         let registry = child(&tree, REGISTRY);
         let observer = child(&tree, OBSERVATORY);
+        #[cfg(feature = "swim")]
+        if spawns.handle(&message, parent, &mut tree) {
+            continue;
+        }
         if let Some(notice) = farewell(&message) {
             #[cfg(feature = "recovery")]
             check(notice.actor == observer && notice.cause == foundation::cause::Cause::Faulted);
             restart(&mut tree, notice);
+            #[cfg(feature = "swim")]
+            spawns.publish(&tree);
             sequence = sequence.wrapping_add(1);
             #[cfg(feature = "recovery")]
             send(registry, LOOKUP, 0, ALIAS.as_str().as_bytes());
@@ -373,24 +421,7 @@ fn genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
                 fail()
             };
             check(snapshot.get(6).is_some_and(|cores| *cores > 0));
-            let mut payload = [0; if cfg!(any(feature = "remote", feature = "swim")) {
-                24
-            } else {
-                16
-            }];
-            let (pair, extra) = payload.split_at_mut(16);
-            #[cfg(not(any(feature = "remote", feature = "swim")))]
-            let _ = extra;
-            #[cfg(any(feature = "remote", feature = "swim"))]
-            extra.copy_from_slice(
-                &child(&tree, discovery::APPLICATION)
-                    .to_packed()
-                    .to_le_bytes(),
-            );
-            let (left, right) = pair.split_at_mut(8);
-            left.copy_from_slice(&registry.to_packed().to_le_bytes());
-            right.copy_from_slice(&observer.to_packed().to_le_bytes());
-            send(parent, READY, sequence, &payload);
+            announce(&tree, parent, sequence);
         }
     }
 }
@@ -415,6 +446,8 @@ pub(super) fn run() -> ! {
         protocol::SYSTEM => system(parent, &mut record),
         #[cfg(any(feature = "remote", feature = "swim"))]
         5 => discovery::application(&mut record),
+        #[cfg(feature = "swim")]
+        6 => spawning::worker(parent, &mut record),
         protocol::GENESIS => genesis(parent, &mut record),
         protocol::REGISTRY => {
             let mut registry = registry::Registry::default();

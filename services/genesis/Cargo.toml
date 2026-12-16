@@ -20,7 +20,7 @@ path = "src/main.rs" # Or "src/bin/genesis.rs" if your binary entry point is the
 
 [features]
 remote = ["discovery", "runtime/remote", "distribution/secure-session"]
-swim = ["discovery","runtime/remote","distribution/secure-session"]
+swim = ["discovery","runtime/placement","distribution/secure-session"]
 discovery = ["dep:distribution"]
 benchmark = []
 stress = []

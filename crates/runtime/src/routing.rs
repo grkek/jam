@@ -83,9 +83,19 @@ pub fn resolve(name: Name, timeout_nanoseconds: u64) -> Result<Address, Status> 
         directory
     } else {
         match lookup(caller, directory, name, deadline) {
-            Ok(target) => target,
+            Ok(target) => {
+                #[cfg(feature = "placement")]
+                if name.as_str().starts_with("Peer.") {
+                    match remote::resolve(caller, name, deadline, Some(target)) {
+                        Ok(remote) => return Ok(remote),
+                        Err(Status::TimedOut) => return Err(Status::TimedOut),
+                        Err(_) => (),
+                    }
+                }
+                target
+            }
             #[cfg(feature = "remote")]
-            Err(Status::ActorNotFound) => return remote::resolve(caller, name, deadline),
+            Err(Status::ActorNotFound) => return remote::resolve(caller, name, deadline, None),
             Err(error) => return Err(error),
         }
     };
@@ -192,6 +202,7 @@ pub mod remote {
         caller: LocalAddress,
         name: Name,
         deadline: u64,
+        local: Option<LocalAddress>,
     ) -> Result<Address, Status> {
         remaining(deadline)?;
         let steward = gateway()?;
@@ -199,13 +210,20 @@ pub mod remote {
             return Err(Status::WouldBlock);
         }
         let correlation = NEXT_LOOKUP.fetch_add(1, Ordering::Relaxed);
-        inbox::tell_actor(
-            steward,
-            REMOTE_LOOKUP,
-            correlation,
-            name.as_str().as_bytes(),
-        )
-        .map_err(|e| e.status)?;
+        let mut query = [0; 8 + foundation::name::MAXIMUM_NAME_BYTE_COUNT];
+        let key = name.as_str().as_bytes();
+        let (tag, payload) = if let Some(target) = local {
+            let (packed, tail) = query.split_at_mut(8);
+            packed.copy_from_slice(&target.to_packed().to_le_bytes());
+            tail.split_at_mut(key.len()).0.copy_from_slice(key);
+            (
+                foundation::userland::COMPARE_PROVIDER,
+                query.split_at(8 + key.len()).0,
+            )
+        } else {
+            (REMOTE_LOOKUP, key)
+        };
+        inbox::tell_actor(steward, tag, correlation, payload).map_err(|e| e.status)?;
         let selector = MessageSelector {
             sender: Some(steward),
             tag: Some(REMOTE_RESOLVED),

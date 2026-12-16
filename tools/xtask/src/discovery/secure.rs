@@ -178,7 +178,7 @@ mod tests {
 /// Host timings include both peers for a full exchange. The record tests
 /// use a pre-established session and advance the sequence on every sample.
 #[test]
-#[ignore = "run through cargo xtask crypto-benchmark"]
+#[ignore = "run through cargo xtask cryptography-benchmark"]
 fn benchmark_hybrid_sessions() {
     use distribution::session::Purpose;
     use std::{hint::black_box, time::Instant};

@@ -48,6 +48,7 @@ pub struct CoreLocal {
     current_slot_index: AtomicUsize,
     idle_frame_address: AtomicUsize,
     tick_count: AtomicU64,
+    busy_ticks: AtomicU64,
     actor_dispatch_count: AtomicU64,
     steal_attempt_count: AtomicU64,
     stolen_actor_count: AtomicU64,
@@ -66,6 +67,7 @@ impl CoreLocal {
             current_slot_index: AtomicUsize::new(NO_ACTOR),
             idle_frame_address: AtomicUsize::new(0),
             tick_count: AtomicU64::new(0),
+            busy_ticks: AtomicU64::new(0),
             actor_dispatch_count: AtomicU64::new(0),
             steal_attempt_count: AtomicU64::new(0),
             stolen_actor_count: AtomicU64::new(0),
@@ -152,7 +154,16 @@ impl CoreLocal {
 
     /// Counts a timer tick on this core and returns the new total.
     pub fn increment_tick_count(&self) -> u64 {
+        if self.current_slot_index() != NO_ACTOR {
+            self.busy_ticks.fetch_add(1, Ordering::Relaxed);
+        }
         self.tick_count.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Timer samples with an actor scheduled on this core.
+    #[must_use]
+    pub fn busy_ticks(&self) -> u64 {
+        self.busy_ticks.load(Ordering::Relaxed)
     }
 
     /// Records a successful actor dispatch and optional inter-core migration.

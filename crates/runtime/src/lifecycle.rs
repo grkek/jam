@@ -155,3 +155,25 @@ pub fn await_farewell(record: &mut [u8]) -> Result<FarewellNotice, FarewellError
     }
     FarewellNotice::from_wire_bytes(message.payload).map_err(|_| FarewellError::Forged)
 }
+
+/// Send a catalog request to a resolved remote spawner. Retry with the
+/// same request number and a new correlation if the result is lost.
+///
+/// # Errors
+/// Returns the local routing error or rejects a zero request number.
+#[cfg(feature = "remote")]
+pub fn request_remote_spawn(
+    spawner: foundation::address::RemoteAddress,
+    request: foundation::remote_spawn::Request,
+    correlation: u64,
+) -> Result<(), SystemCallStatus> {
+    if request.number == 0 {
+        return Err(SystemCallStatus::InvalidArgument);
+    }
+    crate::routing::tell_address(
+        foundation::address::Address::Remote(spawner),
+        foundation::remote_spawn::REQUEST,
+        correlation,
+        &request.encode(),
+    )
+}

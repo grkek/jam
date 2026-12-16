@@ -458,7 +458,7 @@ Enrollment proofs cannot replace the session-specific signatures above.
 
 ## Host cryptographic benchmark
 
-Run `cargo xtask crypto-benchmark` for an optimized host test. The command
+Run `cargo xtask cryptography-benchmark` for an optimized host test. The command
 reports p50, p95 and p99 nanoseconds for both sides of 100 fresh in-memory
 handshakes and 1,000 encryptions and decryptions at each of 128 and 1,024
 bytes. Warmups and provisioning are excluded. The handshake measurement
@@ -493,7 +493,7 @@ without a direct authenticated directory update, even if the graph still
 reports a path. A missing path or an ineligible SWIM incarnation excludes
 a provider immediately upon detection.
 
-`tell_named_actor` keeps local priority. On a local miss the routed resolver
+Before Phase 5, `tell_named_actor` kept local priority. On a local miss the Phase 4 resolver
 chooses the lowest measured path cost among live exact matches. Equal
 costs break by hybrid node identifier. A cheaper or equal-cost hint can
 start another session while the current provider serves calls. The next
@@ -516,3 +516,167 @@ results per stage and checks the authenticated reply source and path.
 4. Restore it, observe node 2 again, then disconnect its only link.
 5. Observe node 1, withdraw its binding and require `ActorNotFound`.
 6. Restore node 1 and observe fresh successful calls.
+
+## Phase 5.1 pressure sampling
+
+System Steward samples the existing statistics and census calls when a
+fresh Registry snapshot arrives, normally every 250 ms. The kernel counts
+timer interrupts that find a scheduled actor. ReadCoreCensus with x3 set
+to 1 appends that count to the standard ten words. Existing callers with
+x3 set to 0 keep the original 80-byte layout.
+
+The five node percentages are busy ticks divided by elapsed ticks across
+online cores, occupied physical frames, queued actors divided by four per
+online core (capped at 100%), occupied actor slots and allocated pool
+slots. A sixth percentage per exported actor measures queued messages
+against its census message ceiling. CPU includes scheduled kernel actors.
+The sample is approximate. Counters are read independently and a short
+burst may fall between samples. A missing interval, discontinuity or
+actor generation mismatch suppresses the sample.
+
+A pressure-bearing SWIM directory places bytes 0 and 1 immediately after
+the announcement, followed by five node percentages and eight inbox
+percentages in binding order. Unused positions are zero on emission.
+This costs 15 bytes inside the existing authenticated message. Unknown
+versions or percentages above 100 invalidate the directory. A directory
+without pressure still decodes. Upgrade both ends before enabling this
+format because older decoders reject the zero-length name marker.
+Telemetry is self-reported by authenticated peers and grants no authority.
+
+## Phase 5.2 provider selection
+
+Fresh lookups rank eligible remote replicas by route cost plus pressure.
+The routed graph uses its smoothed, quantised link cost. The direct SWIM
+drill uses a uniform one-hop cost. Scores use integer division and only
+charge the excess above each threshold.
+
+| Signal | Threshold | Cost per excess percentage point |
+| --- | ---: | ---: |
+| Busy ticks | 85% | 1/3 |
+| Frames | 75% | 1 |
+| Run queues | 25% | 1/3 |
+| Actor slots | 85% | 1 |
+| Message pool | 75% | 1 |
+| Requested actor's inbox | 25% | 2 |
+
+These weights are initial policy choices. They are independent of
+admission checks. After five seconds without a fresh directory receipt,
+a remote sample loses its influence and routing falls back to path cost.
+The 15-second routed binding lease, SWIM liveness and path checks still
+apply. Equal remote scores break by node identity. A reachable hint may
+open a session when its route could beat the current score.
+
+The placement-enabled runtime compares a public `Peer.` local hit using
+its exact generation. A remote override requires a matching local
+snapshot, fresh remote measurements and a strictly lower score. Private
+names stay local. The original lookup deadline covers the comparison.
+Existing addresses remain pinned. This phase selects existing replicas
+and does not spawn, migrate or automatically retry application messages.
+
+Run `cargo xtask placement --release` to boot five virtual guests.
+After the three-hop service answers, the launcher publishes the same
+alias on an adjacent guest. That actor queues work in its own inbox up
+to 75% of the configured message ceiling and selectively receives gateway
+traffic until instructed to drain. Both paths and bindings remain live.
+The test requires two distinct authenticated replies per selection,
+with matching per-call evidence that the direct path remains cheaper
+as the client switches away under load and back after recovery.
+
+## Phase 5.3 supervised remote spawn
+
+Run `cargo xtask remote-spawn --release` on the five-guest virtual topology.
+The private launcher grants node 0's hybrid identity one worker on node 1.
+The grant defaults to closed. Genesis accepts it only through its local
+System Steward. The first pin stays fixed for that Genesis lifetime.
+
+Resolve `Peer.Spawner` and send `runtime::lifecycle::request_remote_spawn`
+to the intended remote endpoint. Verify its node identity before sending.
+Local acceptance only queues the request. Match the authenticated endpoint,
+response tag and correlation before decoding `foundation::remote_spawn::outcome`.
+Combine a successful local address with that endpoint's node identity.
+The Registry binding can take time to propagate to other guests.
+
+The request contains a version, a nonzero request number, a catalog ID
+and a page count. Only the local echo role with a 128-page ceiling is
+available. The existing application relays the authenticated origin to
+Genesis, which owns the spawn, watch and Registry binding. The requester
+cannot supply executable bytes, kernel program numbers or lifecycle flags.
+A worker is a temporary, non-detached child. Its public name is
+`Peer.Worker`. Local retirement or exit removes it from supervision and
+Registry's watch clears the binding. Losing the caller does not retire it.
+
+Coordinate request numbers across the granted node. Retry an uncertain
+result from the same actor generation with the same number and a fresh
+correlation. The supervisor remembers the last successful allocation,
+including its owner, after the worker exits. A duplicate returns the live
+address or `ActorNotFound` after retirement. A second live worker is refused.
+Failed allocation leaves the number available. Failed publication retires
+the allocated worker and consumes its number. Only the latest pending
+correlation is retained. A Genesis restart loses the grant and request
+history. There is no durable replay ledger or automatic replica management.
+
+The drill requires an authenticated denial for node 4, refusal of an unknown
+image and an oversized budget, duplicate suppression, quota enforcement,
+two named echoes from distinct worker generations and stale-request rejection
+after each retirement. The launcher checks node 1's occupied actor count
+against the initial census after each stage. It expects exactly one extra
+slot while a worker is live and zero extra slots otherwise.
+
+## Phase 5.4 automatic replica management
+
+Run `cargo xtask autoscale --release`. The five-guest drill configures a
+controller on node 0, the primary `Peer.Echo` on node 2, and a local grant
+on node 1 for node 0's hybrid identity. Nodes 3 and 4 relay traffic.
+The launcher changes the primary's real inbox backlog and reads evidence.
+All decisions to create, renew, withdraw and retire run in the guests.
+Other commands leave the controller disabled.
+
+### 5.4.1 Sustained pressure
+
+The controller follows the configured primary identity even when calls
+switch to a replica. It requires inbox occupancy of at least 60% across
+directory receipts spanning two seconds. Once active, it looks for at most
+20% across four seconds before stopping renewals. Intermediate readings
+reset the relevant window. Polling one cached receipt cannot advance it.
+A missing or stale sample, a five-second gap, or an actor generation
+change resets the window. Losing fresh observations stops renewals.
+
+### 5.4.2 Placement and creation
+
+The controller asks the mesh for `Peer.Replicator`. Among directly
+authenticated live directories it excludes the primary and requires
+fresh measurements. CPU, frame usage, runnable queue pressure, occupied
+slots, message pool and broker inbox must respectively be below 98%,
+85%, 80%, 90%, 80% and 60%. Lowest placement score wins, with a stable
+identity tie break. A refusal backs off that endpoint for eight seconds.
+
+The controller uses the Phase 5.3 catalog request to ask for one echo
+worker with a 128-page ceiling. A separate local grant selects the leased
+role and publication name. The controller retries and renews with the
+same request number at most once per second, using fresh correlations.
+The receiver checks the grant, requester, catalog, generation and quota
+on every renewal. Its eight-second lease uses its own monotonic clock.
+
+### 5.4.3 Named traffic
+
+Genesis watches the temporary worker and binds it as `Peer.Echo`.
+Directory refresh exposes the additional generation. The existing
+`tell_named_actor` placement policy compares the two scores on each call.
+The primary remains published throughout. The second drill cycle keeps
+the replica serving longer than one lease to exercise renewal.
+
+### 5.4.4 Withdrawal and drain
+
+When renewals cease, the receiving Genesis unbinds the worker at expiry.
+It waits for a newer local gateway snapshot excluding the worker before
+placing a FIFO drain message behind admitted calls. Only the watched
+worker can acknowledge that message. Genesis then terminates the child
+and observes its farewell. The drill checks that both generations handled
+calls, each increased the occupied actor count by one, and each retirement
+restored the baseline. It requires fresh primary replies after withdrawal.
+
+This policy targets one stateless service with one additional replica per
+controller. Lease and request state are volatile. Leases do not guarantee
+global uniqueness during partitions. Drain covers calls admitted to the
+worker inbox. A caller with an outdated directory can still miss a reply
+and must handle its own timeout. There is no migration of actor state.

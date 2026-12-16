@@ -45,19 +45,31 @@ cargo xtask swim --release --nodes 4             # encrypted membership and name
 cargo xtask mesh --release --nodes 8             # discover neighbours and repair encrypted routes
 cargo xtask mesh --release --nodes 17 --topology lanes --failures 2 --loss-every 23
 cargo xtask registry --release                   # verify replica selection, withdrawal and failover
+cargo xtask placement --release                  # verify load-aware selection with real inbox pressure
+cargo xtask remote-spawn --release               # verify supervised worker creation and retirement
+cargo xtask autoscale --release                  # run two pressure-driven replica lifecycles
 cargo xtask mesh-benchmark                       # 8, 24, 48 and 100 encrypted stations on host
 cargo xtask swim-scale                           # deterministic 100-member signed simulation
 cargo xtask identity                             # verify ephemeral hybrid enrollment on the host
-cargo xtask crypto-benchmark                     # release-mode host handshake and record timings
+cargo xtask cryptography-benchmark                     # release-mode host handshake and record timings
 cargo xtask discovery --release --board raspberry-pi-4 # serial discovery drill
 cargo xtask benchmark --release                  # five virtual board trials
 cargo xtask benchmark --release --trials 3 --csv # optional summary and sample export
 cargo xtask benchmark --release --board raspberry-pi-4
-cargo xtask run   --stress                       # boot QEMU virtual board with eight cores and run the stress test
-cargo xtask run-raspberry-pi-4 --stress          # boot QEMU on Raspberry Pi 4 board and run the stress test
-cargo xtask run   --residency                    # boot QEMU virtual board with eight cores and run the residency test
-cargo xtask run-raspberry-pi-4 --residency       # boot QEMU on Raspberry Pi 4 board and run the residency test
+cargo xtask stress                               # verify the messaging stress plan
+cargo xtask residency                            # verify residency and actor lifecycle
+cargo xtask stress --release --board raspberry-pi-4
+cargo xtask residency --release --board raspberry-pi-4
 ```
+
+Each audit uses `target/<board>/<suite>/<profile>/` so concurrent suites
+can build and boot different images safely.
+
+Both `stress` and `residency` build the selected image, check the serial log
+and stop their own QEMU guest. The guest timeouts are 120 and 300 seconds
+respectively. Stress checks fault counts and delivery before deliberate
+pool exhaustion, when refused bootstraps are expected. Residency requires
+the final lifecycle audit with zero resource drift and all actor slots clear.
 
 Build output goes into `target/<board>/`.
 

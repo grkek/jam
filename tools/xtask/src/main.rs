@@ -5,10 +5,12 @@
 //! scripts only configure compilation; they never invoke this tool or Cargo.
 
 mod benchmark;
+mod boot;
 mod discovery;
 mod entropy;
 mod identity;
 mod recovery;
+mod stress;
 
 use std::{
     env,
@@ -114,6 +116,8 @@ impl Board {
 
 /// Options shared by the build and run commands.
 struct Options {
+    /// Keep concurrent audits from replacing one another's kernel or boot image.
+    audit_directory: Option<PathBuf>,
     /// Build with the release profile instead of the dev profile.
     release: bool,
     /// Build only this board; `None` means every board.
@@ -140,6 +144,12 @@ struct Options {
 }
 
 impl Options {
+    fn cargo_target(&self, root: &Path) -> PathBuf {
+        self.audit_directory
+            .as_ref()
+            .map_or_else(|| root.join("target"), |path| path.join("cargo"))
+    }
+
     /// Name of the profile directory under `target/<triple>/`.
     fn profile_directory(&self) -> &'static str {
         if self.release { "release" } else { "debug" }
@@ -179,6 +189,7 @@ fn parse_options(
 ) -> Result<(Options, benchmark::Settings), String> {
     let mut settings = benchmark::Settings::default();
     let mut options = Options {
+        audit_directory: None,
         release: false,
         board: None,
         stress: false,
@@ -259,7 +270,8 @@ fn cargo_program() -> OsString {
 
 /// Path of the Genesis ELF produced for the selected build profile.
 fn genesis_program_path(root: &Path, options: &Options) -> PathBuf {
-    root.join("target")
+    options
+        .cargo_target(root)
         .join(TARGET_TRIPLE)
         .join(options.profile_directory())
         .join("genesis")
@@ -284,7 +296,7 @@ fn cargo_build(root: &Path, package: &str, options: &Options, features: &[&str])
         .current_dir(root)
         .args(["build", "--package", package, "--target", TARGET_TRIPLE]);
     // Keep Cargo output consistent with the paths used for image collection.
-    command.arg("--target-dir").arg(root.join("target"));
+    command.arg("--target-dir").arg(options.cargo_target(root));
     if package == "kernel" {
         command.env("GENESIS_ELF_PATH", genesis_program_path(root, options));
     }
@@ -395,7 +407,10 @@ fn firmware_directory(output: &Path) -> Result<PathBuf, String> {
                 )
             })?;
         }
-        return Err(error);
+        // Another suite may have installed the shared checkout while we cloned.
+        if validate_firmware(&boot_directory).is_err() {
+            return Err(error);
+        }
     }
 
     Ok(boot_directory)
@@ -470,13 +485,15 @@ fn build_board(root: &Path, board: Board, options: &Options) -> Result<PathBuf, 
         "building the kernel",
     )?;
 
-    let built = root
-        .join("target")
+    let built = options
+        .cargo_target(root)
         .join(TARGET_TRIPLE)
         .join(options.profile_directory())
         .join("kernel");
     let board_directory = root.join("target").join(board.name());
-    let output = if options.swim {
+    let output = if let Some(directory) = &options.audit_directory {
+        directory.clone()
+    } else if options.swim {
         board_directory.join("swim")
     } else if options.remote {
         board_directory.join("remote")
@@ -655,6 +672,7 @@ fn check(root: &Path, options: &Options) -> Result<(), String> {
                 command.arg("--release");
             }
             let features: Vec<String> = Options {
+                audit_directory: None,
                 release: options.release,
                 board: options.board,
                 stress,
@@ -731,7 +749,7 @@ fn execute() -> Result<(), String> {
             ]),
             "encrypted mesh benchmark",
         ),
-        "crypto-benchmark" if remaining.is_empty() || remaining == ["--release"] => run_checked(
+        "cryptography-benchmark" if remaining.is_empty() || remaining == ["--release"] => run_checked(
             Command::new(cargo_program()).current_dir(&root).args([
                 "test",
                 "--locked",
@@ -745,7 +763,7 @@ fn execute() -> Result<(), String> {
             ]),
             "hybrid session benchmark",
         ),
-        "crypto-benchmark" => Err("crypto-benchmark runs in release mode on the host".into()),
+        "cryptography-benchmark" => Err("cryptography-benchmark runs in release mode on the host".into()),
         "identity" if remaining.is_empty() => identity::run(),
         "identity" => Err("identity takes no arguments".into()),
         "swim-scale" => {
@@ -768,8 +786,11 @@ fn execute() -> Result<(), String> {
                 "100-node membership simulation",
             )
         }
-        "swim" | "mesh" | "registry" => {
-            if command == "registry" {
+        "swim" | "mesh" | "registry" | "placement" | "remote-spawn" | "autoscale" => {
+            if matches!(
+                command.as_str(),
+                "registry" | "placement" | "remote-spawn" | "autoscale"
+            ) {
                 options.nodes = Some(5);
                 options.topology = Some("0-2,0-3,3-4,4-1".into());
                 options.failures = Some(0);
@@ -783,7 +804,7 @@ fn execute() -> Result<(), String> {
             options.swim = true;
             #[cfg(unix)]
             {
-                discovery::swim::run(&root, &options, command != "swim", command == "registry")
+                discovery::swim::run(&root, &options, command)
             }
             #[cfg(not(unix))]
             {
@@ -803,6 +824,21 @@ fn execute() -> Result<(), String> {
             }
             options.discovery = true;
             discovery::run(&root, options.board.unwrap_or(Board::Virtual), &options)
+        }
+        "stress" | "residency" => {
+            if options.stress {
+                return Err("select one suite using the command alone".into());
+            }
+            options.stress = true;
+            options.residency = command == "residency";
+            let board = options.board.unwrap_or(Board::Virtual);
+            options.audit_directory = Some(
+                root.join("target")
+                    .join(board.name())
+                    .join(command)
+                    .join(options.profile_directory()),
+            );
+            stress::run(&root, board, &options)
         }
         "recovery" => {
             if options.stress {
@@ -842,29 +878,32 @@ fn execute() -> Result<(), String> {
 /// Prints the command list.
 fn print_usage() {
     println!(
-        "usage: cargo xtask <command> [--release] [--stress] [--board virtual|raspberry-pi-4]\n\n\
+        "usage: cargo xtask <command> [--release] [--board virtual|raspberry-pi-4]\n\n\
          commands:\n  \
-         build                 build every board (or one with --board)\n  \
-         run                   build and boot the selected board (default: virtual)\n  \
-         run-raspberry-pi-4    build and boot QEMU Raspberry Pi 4 board\n  \
-         test                  run host tests (--release supported)\n  \
-         crypto-benchmark      measure hybrid sessions and encrypted records on the host\n  \
-         identity              verify hybrid identity proofs on the host\n  \
-         registry              verify distributed binding, placement and failover on five guests\n  \
-         mesh-benchmark        measure encrypted routing on host graphs\n  \
-         mesh                  encrypted routing (--nodes N --topology ring|lanes|0-2,2-1,... --failures N --samples N --loss-every N)\n  \
-         swim-scale            verify 100 signed members on a simulated link\n  \
-         swim                  verify membership and named routing (--nodes N)\n  \
-         remote                verify hybrid encrypted named messaging over Ethernet\n  \
-         discovery             exchange Registry endpoints between two QEMU guests\n  \
-         recovery              verify supervised recovery on QEMU\n  \
-         benchmark             measure actor and scheduler performance on QEMU\n  \
-         check                 check formatting and Clippy (with and without --stress)\n\n\
+         build                       build every board (or one with --board)\n  \
+         run                         build and boot the selected board (default: virtual)\n  \
+         run-raspberry-pi-4          build and boot QEMU Raspberry Pi 4 board\n  \
+         test                        run host tests (--release supported)\n  \
+         cryptography-benchmark      measure hybrid sessions and encrypted records on the host\n  \
+         identity                    verify hybrid identity proofs on the host\n  \
+         autoscale                   verify automatic replica creation, routing and retirement\n  \
+         remote-spawn                verify supervised catalog spawning on five guests\n  \
+         placement                   verify load-aware replica selection on five guests\n  \
+         registry                    verify distributed binding, placement and failover on five guests\n  \
+         mesh-benchmark              measure encrypted routing on host graphs\n  \
+         mesh                        encrypted routing (--nodes N --topology ring|lanes|0-2,2-1,... --failures N --samples N --loss-every N)\n  \
+         swim-scale                  verify 100 signed members on a simulated link\n  \
+         swim                        verify membership and named routing (--nodes N)\n  \
+         remote                      verify hybrid encrypted named messaging over Ethernet\n  \
+         discovery                   exchange Registry endpoints between two QEMU guests\n  \
+         recovery                    verify supervised recovery on QEMU\n  \
+         stress                      verify messaging, actor churn and deliberate faults on QEMU\n  \
+         residency                   verify 1,000-actor residency and lifecycle audits on QEMU\n  \
+         benchmark                   measure actor and scheduler performance on QEMU\n  \
+         check                       check formatting and Clippy for all boot plans\n\n\
          options:\n  \
-         --stress              compile the boot-time stress plan into the kernel\n  \
-         --residency    run the dedicated 1,000-actor residency audit\n  \
          --release             use the release profile\n  \
-         --board <name>        build or run only this board\n\n\
+         --board <name>        select virtual or raspberry-pi-4\n\n\
          benchmark options:\n  \
          --trials N            fresh guest boots (default 5)\n  \
          --affinity MODE       auto, off or required (default auto)\n  \
