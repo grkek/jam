@@ -12,7 +12,7 @@ use foundation::{
     name::Name,
     system_call_status::SystemCallStatus as Status,
     tag::Tag,
-    userland::{REGISTRY_NAME, RESOLVED},
+    user_land::{REGISTRY_NAME, RESOLVED},
 };
 
 // Each actor has its own writable image. Never reuse a timed-out lookup's
@@ -166,7 +166,7 @@ pub fn decode_received<'a>(
     message: &inbox::ReceivedMessage<'a>,
 ) -> Result<RoutedMessage<'a>, Status> {
     #[cfg(feature = "remote")]
-    if message.tag == foundation::userland::INBOUND {
+    if message.tag == foundation::user_land::INBOUND {
         if message.sender != remote::gateway()? {
             return Err(Status::PermissionDenied);
         }
@@ -182,14 +182,14 @@ pub fn decode_received<'a>(
 
 #[cfg(feature = "remote")]
 pub mod remote {
-    //! Local envelope codec shared with the userland gateway.
+    //! Local envelope codec shared with the user_land gateway.
     use super::{
         Address, LocalAddress, MessageSelector, NEXT_LOOKUP, Name, Ordering,
         RECEIVED_HEADER_BYTE_COUNT, RoutedMessage, Status, Tag, inbox, remaining, yield_execution,
     };
     use foundation::{
         address::ADDRESS_WIRE_BYTE_COUNT,
-        userland::{
+        user_land::{
             OUTBOUND, REMOTE_LOOKUP, REMOTE_PAYLOAD_LIMIT, REMOTE_RESOLVED, SYSTEM_STEWARD,
         },
     };
@@ -217,7 +217,7 @@ pub mod remote {
             packed.copy_from_slice(&target.to_packed().to_le_bytes());
             tail.split_at_mut(key.len()).0.copy_from_slice(key);
             (
-                foundation::userland::COMPARE_PROVIDER,
+                foundation::user_land::COMPARE_PROVIDER,
                 query.split_at(8 + key.len()).0,
             )
         } else {

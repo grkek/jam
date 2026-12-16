@@ -16,7 +16,7 @@ use foundation::{
     actor::{Actor, Image},
     address::LocalAddress,
     device_tree::PowerStateCoordinationInterfaceConduit,
-    userland::{KERNEL_STEWARD, ONLINE, REBUILT, REPAIRED, START, STATUS, SYSTEM, SYSTEM_STEWARD},
+    user_land::{KERNEL_STEWARD, ONLINE, REBUILT, REPAIRED, START, STATUS, SYSTEM, SYSTEM_STEWARD},
 };
 
 /// Publish the kernel steward. It creates the user root on its own kernel stack.
@@ -81,7 +81,7 @@ extern "C" fn supervise() -> ! {
             system,
             MessageMetadata {
                 sender: owner,
-                tag: foundation::userland::DISCOVERY_LINK,
+                tag: foundation::user_land::DISCOVERY_LINK,
                 correlation: 23,
             },
             &seed,
@@ -109,7 +109,7 @@ extern "C" fn supervise() -> ! {
                     system,
                     MessageMetadata {
                         sender: owner,
-                        tag: foundation::userland::DISCOVERY_LINK,
+                        tag: foundation::user_land::DISCOVERY_LINK,
                         correlation: 7,
                     },
                     &[],
@@ -123,7 +123,7 @@ extern "C" fn supervise() -> ! {
         processor::restore_interrupts(mask);
         #[cfg(feature = "discovery")]
         if let Some((metadata, length)) = &delivery {
-            if metadata.sender == system && metadata.tag == foundation::userland::DISCOVERY_LINK {
+            if metadata.sender == system && metadata.tag == foundation::user_land::DISCOVERY_LINK {
                 let (frame, _) = record.split_at(*length);
                 #[cfg(feature = "ethernet")]
                 if metadata.correlation == 1 {
@@ -149,9 +149,9 @@ extern "C" fn supervise() -> ! {
                 if let Ok(station) = u8::try_from(
                     metadata
                         .correlation
-                        .saturating_sub(foundation::userland::STATION_BASE),
+                        .saturating_sub(foundation::user_land::STATION_BASE),
                 ) {
-                    if station > 0 && usize::from(station) <= foundation::userland::STATION_LIMIT {
+                    if station > 0 && usize::from(station) <= foundation::user_land::STATION_LIMIT {
                         network.probe(station, frame);
                         continue;
                     }

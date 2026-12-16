@@ -39,6 +39,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod address;
+pub mod channel;
 pub mod executor;
 pub mod mailbox;
 pub mod steward;

@@ -9,7 +9,7 @@ use foundation::{
     node_identifier::NodeIdentifier,
     system_call_status::SystemCallStatus as Status,
     tag::Tag,
-    userland::{REGISTRY_NAME, RESOLVED},
+    user_land::{REGISTRY_NAME, RESOLVED},
 };
 use runtime::inbox::{MessagingError, ReceivedMessage};
 use std::cell::RefCell;
@@ -83,7 +83,7 @@ mod inbox {
     pub use runtime::inbox::{MessageSelector, ReceivedMessage};
     pub fn find_actor_by_name(name: &str) -> Result<LocalAddress, MessagingError> {
         #[cfg(feature = "remote")]
-        if name == foundation::userland::SYSTEM_STEWARD.as_str() {
+        if name == foundation::user_land::SYSTEM_STEWARD.as_str() {
             return Ok(STEWARD);
         }
         assert_eq!(name, Name::GENESIS.as_str());
@@ -98,7 +98,7 @@ mod inbox {
     ) -> Result<ReceivedMessage<'_>, MessagingError> {
         #[cfg(feature = "remote")]
         if selector.sender == Some(STEWARD) {
-            assert_eq!(selector.tag, Some(foundation::userland::REMOTE_RESOLVED));
+            assert_eq!(selector.tag, Some(foundation::user_land::REMOTE_RESOLVED));
             let payload = if let Some(endpoint) = SCENARIO.with_borrow(|state| state.peer) {
                 let bytes = endpoint.to_wire_bytes();
                 record[..bytes.len()].copy_from_slice(&bytes);
@@ -108,7 +108,7 @@ mod inbox {
             };
             return Ok(ReceivedMessage {
                 sender: STEWARD,
-                tag: foundation::userland::REMOTE_RESOLVED,
+                tag: foundation::user_land::REMOTE_RESOLVED,
                 correlation: selector.correlation.unwrap(),
                 payload,
             });
@@ -145,7 +145,7 @@ mod inbox {
     ) -> Result<(), MessagingError> {
         SCENARIO.with_borrow_mut(|state| {
             #[cfg(feature = "remote")]
-            if tag == foundation::userland::REMOTE_LOOKUP {
+            if tag == foundation::user_land::REMOTE_LOOKUP {
                 assert_eq!(target, STEWARD);
                 assert_eq!(payload, SERVICE.as_str().as_bytes());
                 return Ok(());
@@ -273,7 +273,7 @@ const STEWARD: LocalAddress = LocalAddress::new(1, 1);
 #[cfg(feature = "remote")]
 #[test]
 fn remote_fallback_and_authenticated_reply_preserve_identity() {
-    use foundation::userland::{INBOUND, OUTBOUND, REMOTE_PAYLOAD_LIMIT};
+    use foundation::user_land::{INBOUND, OUTBOUND, REMOTE_PAYLOAD_LIMIT};
     let node = NodeIdentifier::from_ed25519_public_key(&[1; 32]);
     let endpoint = Address::Remote(RemoteAddress::new(node, CLIENT));
     SCENARIO.with_borrow_mut(|state| state.peer = Some(endpoint));
@@ -323,7 +323,7 @@ fn public_local_hit_compares_the_current_generation_and_falls_back_locally() {
         let (target, tag, _, query) = &state.attempts[0];
         assert_eq!(
             (*target, *tag),
-            (STEWARD, foundation::userland::COMPARE_PROVIDER)
+            (STEWARD, foundation::user_land::COMPARE_PROVIDER)
         );
         assert_eq!(&query[..8], &local.to_packed().to_le_bytes());
         assert_eq!(&query[8..], b"Peer.Image");

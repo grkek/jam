@@ -5,7 +5,7 @@ use foundation::{
     address::LocalAddress,
     name::Name,
     system_call_status::SystemCallStatus,
-    userland::{LOOKUP, REGISTRY_NAME, RESOLVED},
+    user_land::{LOOKUP, REGISTRY_NAME, RESOLVED},
 };
 
 /// Ask the current Genesis for its Registry. Returns the expected reply sender.

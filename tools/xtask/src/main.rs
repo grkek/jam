@@ -21,10 +21,11 @@ use std::{
 };
 
 /// Workspace packages checked for the bare-metal architecture.
-const BARE_METAL_PACKAGES: [&str; 8] = [
+const BARE_METAL_PACKAGES: [&str; 9] = [
     "kernel",
     "runtime",
     "genesis",
+    "ping",
     "registry",
     "observatory",
     "distribution",
@@ -75,7 +76,7 @@ const VIRTUAL_ARGUMENTS: [&str; 9] = [
     "-smp",
     "8",
     "-m",
-    "512M",
+    "1024M",
     "-nographic",
 ];
 
@@ -277,6 +278,15 @@ fn genesis_program_path(root: &Path, options: &Options) -> PathBuf {
         .join("genesis")
 }
 
+/// Path of the Ping ELF produced for the selected build profile.
+fn ping_program_path(root: &Path, options: &Options) -> PathBuf {
+    options
+        .cargo_target(root)
+        .join(TARGET_TRIPLE)
+        .join(options.profile_directory())
+        .join("ping")
+}
+
 /// Runs `command` and turns a failure to start or a nonzero exit into an error.
 fn run_checked(command: &mut Command, description: &str) -> Result<(), String> {
     let status = command
@@ -298,7 +308,9 @@ fn cargo_build(root: &Path, package: &str, options: &Options, features: &[&str])
     // Keep Cargo output consistent with the paths used for image collection.
     command.arg("--target-dir").arg(options.cargo_target(root));
     if package == "kernel" {
-        command.env("GENESIS_ELF_PATH", genesis_program_path(root, options));
+        command
+            .env("GENESIS_ELF_PATH", genesis_program_path(root, options))
+            .env("PING_ELF_PATH", ping_program_path(root, options));
     }
     if options.release {
         command.arg("--release");
@@ -480,6 +492,7 @@ fn create_raspberry_pi_4_image(
 fn build_board(root: &Path, board: Board, options: &Options) -> Result<PathBuf, String> {
     println!("== building for {}", board.name());
     build_genesis(root, options)?;
+    build_ping(root, options)?;
     run_checked(
         &mut cargo_build(root, "kernel", options, &options.kernel_features(board)),
         "building the kernel",
@@ -600,6 +613,24 @@ fn build_genesis(root: &Path, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+/// Builds the Ping ELF so the kernel can embed it during compilation.
+fn build_ping(root: &Path, options: &Options) -> Result<(), String> {
+    run_checked(
+        &mut cargo_build(root, "ping", options, &[]),
+        "building Ping",
+    )?;
+
+    let ping_program = ping_program_path(root, options);
+    if !ping_program.is_file() {
+        return Err(format!(
+            "Ping build did not produce {}",
+            ping_program.display()
+        ));
+    }
+
+    Ok(())
+}
+
 /// Runs the workspace's default host-side tests.
 fn test(root: &Path, options: &Options) -> Result<(), String> {
     if options.board.is_some() {
@@ -654,6 +685,7 @@ fn check(root: &Path, options: &Options) -> Result<(), String> {
     )?;
 
     build_genesis(root, options)?;
+    build_ping(root, options)?;
     let boards = options
         .board
         .map_or(Board::ALL.to_vec(), |board| vec![board]);
@@ -664,7 +696,8 @@ fn check(root: &Path, options: &Options) -> Result<(), String> {
                 .current_dir(root)
                 .args(["clippy", "--target", TARGET_TRIPLE, "--target-dir"])
                 .arg(root.join("target"))
-                .env("GENESIS_ELF_PATH", genesis_program_path(root, options));
+                .env("GENESIS_ELF_PATH", genesis_program_path(root, options))
+                .env("PING_ELF_PATH", ping_program_path(root, options));
             for package in BARE_METAL_PACKAGES {
                 command.args(["--package", package]);
             }

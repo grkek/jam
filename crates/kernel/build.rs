@@ -15,6 +15,7 @@ fn configure_compilation() -> Result<(), String> {
     println!("cargo:rerun-if-changed={VIRTUAL_LINKER_SCRIPT}");
     println!("cargo:rerun-if-changed={RASPBERRY_PI_4_LINKER_SCRIPT}");
     println!("cargo:rerun-if-env-changed=GENESIS_ELF_PATH");
+    println!("cargo:rerun-if-env-changed=PING_ELF_PATH");
 
     let manifest_directory = env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
@@ -55,6 +56,21 @@ fn configure_compilation() -> Result<(), String> {
         .ok_or("the Genesis ELF path must be valid UTF-8")?;
     println!("cargo:rerun-if-changed={genesis_path}");
     println!("cargo:rustc-env=GENESIS_ELF_PATH={genesis_path}");
+
+    let ping_program = env::var_os("PING_ELF_PATH")
+        .map(PathBuf::from)
+        .ok_or("PING_ELF_PATH is missing; use `cargo xtask build` or `cargo xtask check`")?;
+    let ping_program = ping_program
+        .canonicalize()
+        .map_err(|error| format!("cannot locate Ping {}: {error}", ping_program.display()))?;
+    if !ping_program.is_file() {
+        return Err(format!("Ping is not a file: {}", ping_program.display()));
+    }
+    let ping_path = ping_program
+        .to_str()
+        .ok_or("the Ping ELF path must be valid UTF-8")?;
+    println!("cargo:rerun-if-changed={ping_path}");
+    println!("cargo:rustc-env=PING_ELF_PATH={ping_path}");
     Ok(())
 }
 

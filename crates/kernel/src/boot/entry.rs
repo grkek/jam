@@ -372,7 +372,7 @@ fn initialise_user_land(conduit: Option<PowerStateCoordinationInterfaceConduit>)
     power_off_or_park(conduit)
 }
 
-/// Run a bounded measurement plan in place of normal userland.
+/// Run a bounded measurement plan in place of normal user_land.
 #[cfg(feature = "benchmark")]
 fn initialise_user_land(conduit: Option<PowerStateCoordinationInterfaceConduit>) -> ! {
     super::benchmark::run();

@@ -27,7 +27,7 @@ use foundation::{
     observation::{self, StatisticsRecord},
     system_call_status::SystemCallStatus,
     tag::Tag,
-    userland::{
+    user_land::{
         self as protocol, BIND, LOOKUP, OBSERVATORY_NAME, READY, RESOLVED, SNAPSHOT, START,
         STATISTICS, STATUS,
     },
@@ -45,6 +45,7 @@ use strand::steward::{
 const GENESIS: ChildId = ChildId(2);
 const REGISTRY: ChildId = ChildId(3);
 const OBSERVATORY: ChildId = ChildId(4);
+const PING: ChildId = ChildId(7);
 
 fn require<T, E>(result: Result<T, E>) -> T {
     result.unwrap_or_else(|_| fail())
@@ -73,7 +74,11 @@ impl Spawner for Children {
         } else {
             options
         };
-        let child = spawn_actor(lifecycle::GENESIS, options)?;
+        let program = match id {
+            PING => lifecycle::PING,
+            _ => lifecycle::GENESIS,
+        };
+        let child = spawn_actor(program, options)?;
         if let Err(error) = watch_actor(child).and_then(|()| {
             inbox::tell_actor(child, START, u64::from(id.0), &[]).map_err(|e| e.status)
         }) {
@@ -92,8 +97,8 @@ type Tree = Steward<LocalAddress>;
 fn supervise(children: &[ChildId]) -> Tree {
     let mut tree = Steward::new(RestartPolicy {
         strategy: Strategy::OneForOne,
-        intensity: 3,
-        period: 60_000_000_000,
+        intensity: 5,
+        period: 10_000_000_000,
     });
     for &id in children {
         require(tree.start_child(&mut Children, id, Restart::Permanent));
@@ -337,9 +342,9 @@ fn announce(tree: &Tree, parent: LocalAddress, sequence: u64) {
 
 fn genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
     #[cfg(any(feature = "remote", feature = "swim"))]
-    let mut tree = supervise(&[REGISTRY, OBSERVATORY, discovery::APPLICATION]);
+    let mut tree = supervise(&[REGISTRY, OBSERVATORY, discovery::APPLICATION, PING]);
     #[cfg(not(any(feature = "remote", feature = "swim")))]
-    let mut tree = supervise(&[REGISTRY, OBSERVATORY]);
+    let mut tree = supervise(&[REGISTRY, OBSERVATORY, PING]);
     #[cfg(feature = "swim")]
     let mut spawns = spawning::Supervisor::default();
     let mut sequence = 1u64;
@@ -398,6 +403,15 @@ fn genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
                             == SystemCallStatus::ActorNotFound.number().to_le_bytes(),
                 );
             }
+            continue;
+        }
+        if message.tag == protocol::PING {
+            let _ = inbox::tell_actor(
+                message.sender,
+                protocol::PONG,
+                message.correlation,
+                message.payload,
+            );
             continue;
         }
         #[cfg(feature = "recovery")]

@@ -28,7 +28,8 @@ use foundation::{address::LocalAddress, tag::Tag};
 
 use crate::{
     address::{Envelope, StrandAddress},
-    mailbox::{Mailbox, MailboxBudget, Message, OverflowPolicy, Selector},
+    channel::{self, Receiver, Sender},
+    mailbox::{Mailbox, MailboxBudget, Message, OverflowPolicy, Payload, Selector},
 };
 
 /// What a strand returns when it ends on its own.
@@ -131,7 +132,7 @@ pub struct Outbound {
     /// What kind of message it is.
     pub tag: Tag,
     /// The application bytes, without an envelope.
-    pub payload: Box<[u8]>,
+    pub payload: Payload,
 }
 
 /// What [`Executor::run`] and [`Executor::status`] report.
@@ -279,7 +280,41 @@ impl Shared {
                 address,
                 epoch,
             }));
+            if self.timers.len() > self.live.saturating_mul(2).saturating_add(32) {
+                self.prune_stale_timers();
+            }
         }
+    }
+
+    fn is_timer_current(&self, timer: Timer) -> bool {
+        let Some(slot) = usize::try_from(timer.address.index()).ok() else {
+            return false;
+        };
+        self.cells.get(slot).is_some_and(|cell| {
+            cell.generation == timer.address.generation()
+                && cell.state == State::Waiting
+                && cell.epoch == timer.epoch
+        })
+    }
+
+    fn prune_stale_timers(&mut self) {
+        let existing = core::mem::take(&mut self.timers);
+        let retained: Vec<Reverse<Timer>> = existing
+            .into_vec()
+            .into_iter()
+            .filter(|Reverse(timer)| self.is_timer_current(*timer))
+            .collect();
+        self.timers = BinaryHeap::from(retained);
+    }
+
+    fn next_deadline(&mut self) -> Option<u64> {
+        while let Some(Reverse(timer)) = self.timers.peek().copied() {
+            if self.is_timer_current(timer) {
+                return Some(timer.deadline);
+            }
+            let _ = self.timers.pop();
+        }
+        None
     }
 
     fn deliver(&mut self, to: StrandAddress, message: Message) -> Result<(), SendError> {
@@ -311,10 +346,7 @@ impl Shared {
             let Some(Reverse(timer)) = self.timers.pop() else {
                 break;
             };
-            let current = self
-                .cell_mut(timer.address)
-                .is_some_and(|cell| cell.state == State::Waiting && cell.epoch == timer.epoch);
-            if current {
+            if self.is_timer_current(timer) {
                 self.make_ready(timer.address);
             }
         }
@@ -484,10 +516,10 @@ impl Executor {
     /// Whether to run again at once or wait.
     #[must_use]
     pub fn status(&self) -> Slice {
-        let shared = self.shared.borrow();
+        let mut shared = self.shared.borrow_mut();
         if shared.ready.is_empty() {
             Slice::Idle {
-                next_deadline: shared.timers.peek().map(|Reverse(timer)| timer.deadline),
+                next_deadline: shared.next_deadline(),
             }
         } else {
             Slice::Busy
@@ -503,7 +535,6 @@ impl Executor {
             shared.now = shared.now.max(now);
             shared.fire_timers();
         }
-        self.reap();
         let mut polled = 0_usize;
         while polled < budget {
             let next = self.shared.borrow_mut().pop_ready();
@@ -553,11 +584,14 @@ impl Executor {
 
     /// Ends every strand whose mailbox overflowed under [`OverflowPolicy::EndStrand`].
     fn reap(&mut self) {
-        loop {
-            let next = self.shared.borrow_mut().overflowed.pop_front();
-            let Some(address) = next else {
-                break;
-            };
+        let overflowed = {
+            let mut shared = self.shared.borrow_mut();
+            if shared.overflowed.is_empty() {
+                return;
+            }
+            core::mem::take(&mut shared.overflowed)
+        };
+        for address in overflowed {
             self.kill(address, StrandCause::MailboxOverflow);
         }
     }
@@ -628,7 +662,7 @@ impl StrandContext {
             destination,
             sender: self.me,
             tag,
-            payload: Box::from(payload),
+            payload: Payload::from(payload),
         });
         Ok(())
     }
@@ -674,6 +708,21 @@ impl StrandContext {
             me: self.me,
             yielded: false,
         }
+    }
+
+    /// Creates a bounded typed channel for zero-serialization messaging between strands in
+    /// this actor.
+    #[must_use]
+    pub fn channel<T>(&self, capacity: usize) -> (Sender<T>, Receiver<T>) {
+        channel::bounded(self, capacity)
+    }
+
+    pub(crate) fn wake(&self, address: StrandAddress) {
+        self.shared.borrow_mut().make_ready(address);
+    }
+
+    pub(crate) fn park_waiting(&self) {
+        self.shared.borrow_mut().begin_wait(self.me, None, None);
     }
 }
 
@@ -1263,5 +1312,36 @@ mod tests {
         assert_eq!(executor.status(), Slice::Busy);
         run_to_idle(&mut executor, 0);
         assert_eq!(lines(&log), vec!["hi"]);
+    }
+
+    #[test]
+    fn early_wakeup_hides_stale_timer_deadline_and_prunes_heap() {
+        let mut ex = executor();
+        let receiver = ex
+            .spawn(StrandOptions::default(), |context| async move {
+                for _ in 0..80 {
+                    let msg = context.receive_timeout(Selector::ANY, 1_000).await;
+                    assert!(msg.is_some());
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        ex.spawn(StrandOptions::default(), move |context| async move {
+            for _ in 0..80 {
+                context.send(receiver, tag(1), b"ping").unwrap();
+                context.yield_now().await;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            run_to_idle(&mut ex, 0),
+            Slice::Idle {
+                next_deadline: None
+            }
+        );
+        assert!(ex.shared.borrow().timers.len() <= 34);
     }
 }

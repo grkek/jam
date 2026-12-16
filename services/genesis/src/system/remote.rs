@@ -10,7 +10,7 @@ use distribution::{
 };
 use foundation::{
     address::{Address, RemoteAddress},
-    userland::{
+    user_land::{
         DISCOVERY_LINK, OUTBOUND, REMOTE_LOOKUP, REMOTE_RESOLVED, SNAPSHOT, STATISTICS,
         SYSTEM_STEWARD,
     },
@@ -260,7 +260,7 @@ fn exercise(gateway: LocalAddress, record: &mut [u8]) {
         runtime::routing::resolve(Name::from_static("Missing.Service"), TIMEOUT)
             == Err(foundation::system_call_status::SystemCallStatus::ActorNotFound),
     );
-    let bytes = [0xa5; foundation::userland::REMOTE_PAYLOAD_LIMIT];
+    let bytes = [0xa5; foundation::user_land::REMOTE_PAYLOAD_LIMIT];
     let echo = require(tell_named_actor(EXAMPLE, ECHO, 2, &bytes, TIMEOUT));
     let reply = require(decode_received(&receive(record)));
     check(

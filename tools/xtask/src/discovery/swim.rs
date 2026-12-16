@@ -318,7 +318,7 @@ fn exercise(
                         continue;
                     }
                     if ready[source] {
-                        return Err("unexpected userland restart".into());
+                        return Err("unexpected user_land restart".into());
                     }
                     ready[source] = true;
                     if ready.iter().all(|done| *done) {

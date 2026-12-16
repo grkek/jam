@@ -526,7 +526,7 @@ impl<const CAPACITY: usize> Inbox<CAPACITY> {
         self.receive_or_arm_after(selector, None)
     }
 
-    /// After rejecting a candidate in userland, cancel its lease and retry
+    /// After rejecting a candidate in user_land, cancel its lease and retry
     /// with `Some(lease.cursor())` to visit subsequent messages in order.
     /// A cursor MUST come from this exact actor incarnation.
     pub fn receive_or_arm_after(

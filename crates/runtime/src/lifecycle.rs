@@ -6,7 +6,7 @@
 use foundation::{
     address::LocalAddress,
     farewell::{FAREWELL_TAG, FarewellNotice, KERNEL_ADDRESS},
-    supervision::{GENESIS_PROGRAM, SPAWN_DETACHED, SPAWN_TETHERED},
+    supervision::{GENESIS_PROGRAM, PING_PROGRAM, SPAWN_DETACHED, SPAWN_TETHERED},
     system_call::SystemCall,
     system_call_status::SystemCallStatus,
 };
@@ -16,8 +16,11 @@ use crate::{
     system_call_wrappers::{invoke, status_of},
 };
 
-/// The program that starts a new Genesis, the only program the kernel carries.
+/// The program that starts a new Genesis.
 pub const GENESIS: u64 = GENESIS_PROGRAM;
+
+/// The program that starts a new Ping actor.
+pub const PING: u64 = PING_PROGRAM;
 
 /// How a child relates to its parent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

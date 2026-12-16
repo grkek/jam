@@ -6,7 +6,7 @@ use crate::{
     memory::address_translation::{physical_to_virtual, virtual_to_physical},
     platform::r#virtual::{VIRTIO_BASE, VIRTIO_SLOTS, VIRTIO_STRIDE},
 };
-use foundation::userland::DISCOVERY_LINK;
+use foundation::user_land::DISCOVERY_LINK;
 use virtio_network::{Interface, MAX_FRAME, broadcast};
 
 pub(super) struct Network {
@@ -115,7 +115,7 @@ impl Network {
         let delivery = match frame.get(6..12) {
             Some([0x52, 0x54, 0, 0x4a, 0x41, station])
                 if *station != 0
-                    && usize::from(*station) <= foundation::userland::STATION_LIMIT =>
+                    && usize::from(*station) <= foundation::user_land::STATION_LIMIT =>
             {
                 let peer = [0x52, 0x54, 0, 0x4a, 0x41, *station];
                 virtio_network::directed_payload(local, peer, frame)
@@ -125,7 +125,7 @@ impl Network {
                     })
                     .map(|payload| {
                         (
-                            foundation::userland::STATION_BASE + u64::from(*station),
+                            foundation::user_land::STATION_BASE + u64::from(*station),
                             payload,
                         )
                     })
