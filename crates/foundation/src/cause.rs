@@ -12,7 +12,7 @@ pub enum Cause {
         /// Address of the actor that requested the termination.
         requester_address: Address,
     },
-    /// The kernel forcibly terminated an actor without a user_land requester.
+    /// The kernel forcibly terminated an actor without a `user_land` requester.
     KernelTerminated,
     /// A tethered actor ended abnormally and the failure travelled along the tether.
     Tethered {
