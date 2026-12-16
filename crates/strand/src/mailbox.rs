@@ -5,15 +5,79 @@
 //! overflow from "the whole actor ends" to "this strand overflows", which is the point of
 //! having strands at all.
 
-use alloc::{boxed::Box, collections::VecDeque};
-use core::mem::size_of;
+use alloc::{collections::VecDeque, rc::Rc};
+use core::{fmt, mem::size_of, ops::Deref};
 
 use foundation::tag::Tag;
 
 use crate::address::StrandAddress;
 
+/// Maximum byte length stored inline inside a [`Payload`] without a heap allocation.
+pub const INLINE_PAYLOAD_BYTE_COUNT: usize = 32;
+
 /// Bookkeeping bytes charged against a mailbox for every queued message.
 pub const MESSAGE_OVERHEAD_BYTE_COUNT: usize = size_of::<Message>();
+
+/// Byte payload carried by a message, stored inline when small and reference-counted when larger.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Payload {
+    /// Stored directly inside the message without a heap allocation.
+    Inline {
+        /// Inline byte storage.
+        bytes: [u8; INLINE_PAYLOAD_BYTE_COUNT],
+        /// Number of valid leading bytes in `bytes`.
+        length: u8,
+    },
+    /// Reference-counted slice for payloads exceeding [`INLINE_PAYLOAD_BYTE_COUNT`].
+    Shared(Rc<[u8]>),
+}
+
+impl Default for Payload {
+    fn default() -> Self {
+        Self::Inline {
+            bytes: [0_u8; INLINE_PAYLOAD_BYTE_COUNT],
+            length: 0,
+        }
+    }
+}
+
+impl Deref for Payload {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Inline { bytes, length } => bytes.get(..usize::from(*length)).unwrap_or(&[]),
+            Self::Shared(slice) => slice,
+        }
+    }
+}
+
+impl AsRef<[u8]> for Payload {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
+impl From<&[u8]> for Payload {
+    fn from(slice: &[u8]) -> Self {
+        if slice.len() <= INLINE_PAYLOAD_BYTE_COUNT {
+            let mut bytes = [0_u8; INLINE_PAYLOAD_BYTE_COUNT];
+            if let (Some(dest), Ok(length)) =
+                (bytes.get_mut(..slice.len()), u8::try_from(slice.len()))
+            {
+                dest.copy_from_slice(slice);
+                return Self::Inline { bytes, length };
+            }
+        }
+        Self::Shared(Rc::from(slice))
+    }
+}
+
+impl fmt::Debug for Payload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        <[u8] as fmt::Debug>::fmt(self, f)
+    }
+}
 
 /// One message in a strand's mailbox.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,8 +86,8 @@ pub struct Message {
     pub sender: StrandAddress,
     /// What kind of message it is. The meaning is up to the receiver.
     pub tag: Tag,
-    /// The application bytes. They were copied when the message was sent.
-    pub payload: Box<[u8]>,
+    /// The application bytes.
+    pub payload: Payload,
 }
 
 impl Message {
@@ -33,7 +97,7 @@ impl Message {
         Self {
             sender,
             tag,
-            payload: Box::from(payload),
+            payload: Payload::from(payload),
         }
     }
 
@@ -67,6 +131,12 @@ impl Selector {
             sender: None,
             tag: Some(tag),
         }
+    }
+
+    /// Whether this selector matches every message without filtering.
+    #[must_use]
+    pub const fn is_any(&self) -> bool {
+        self.sender.is_none() && self.tag.is_none()
     }
 
     /// Whether `message` satisfies every field that is set.
@@ -155,11 +225,20 @@ impl Mailbox {
     ///
     /// Messages that do not match stay queued in their original order.
     pub fn take_matching(&mut self, selector: &Selector) -> Option<Message> {
-        let position = self
-            .queue
-            .iter()
-            .position(|message| selector.matches(message))?;
-        let message = self.queue.remove(position)?;
+        let message = if selector.is_any()
+            || self
+                .queue
+                .front()
+                .is_some_and(|front| selector.matches(front))
+        {
+            self.queue.pop_front()?
+        } else {
+            let position = self
+                .queue
+                .iter()
+                .position(|message| selector.matches(message))?;
+            self.queue.remove(position)?
+        };
         self.charged = self.charged.saturating_sub(message.charge());
         Some(message)
     }
@@ -289,5 +368,17 @@ mod tests {
         mailbox.take_matching(&Selector::ANY).unwrap();
         assert_eq!(mailbox.charged_byte_count(), 0);
         mailbox.push(message(1, &[0; 100])).unwrap();
+    }
+
+    #[test]
+    fn small_payloads_stay_inline_and_large_payloads_share_storage() {
+        let small = Payload::from(b"hello".as_slice());
+        assert!(matches!(small, Payload::Inline { .. }));
+        assert_eq!(&*small, b"hello");
+
+        let large_bytes = [0xAB_u8; INLINE_PAYLOAD_BYTE_COUNT + 16];
+        let large = Payload::from(large_bytes.as_slice());
+        assert!(matches!(large, Payload::Shared(_)));
+        assert_eq!(&*large, large_bytes.as_slice());
     }
 }

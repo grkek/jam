@@ -148,7 +148,7 @@ pub fn verify<'a>(
 /// A bounded directory carried inside the signed announcement.
 #[derive(Default, Clone, Copy)]
 pub struct Exports {
-    bindings: [Option<(Name, LocalAddress)>; foundation::userland::EXPORT_LIMIT],
+    bindings: [Option<(Name, LocalAddress)>; foundation::user_land::EXPORT_LIMIT],
     /// Advisory pressure authenticated alongside these exact bindings.
     pub pressure: Option<crate::pressure::Pressure>,
 }

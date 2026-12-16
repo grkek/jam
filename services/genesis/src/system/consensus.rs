@@ -4,7 +4,7 @@ extern crate alloc;
 use super::{LocalAddress, inbox};
 use alloc::vec::Vec;
 use distribution::raft::{Input, Node, Role};
-use foundation::userland::DISCOVERY_LINK;
+use foundation::user_land::DISCOVERY_LINK;
 
 #[derive(Default)]
 pub(super) struct Driver {

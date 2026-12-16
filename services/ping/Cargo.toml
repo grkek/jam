@@ -1,0 +1,19 @@
+[package]
+name = "ping"
+description = "Ping actor that spawns local strands and a Pong child actor with its own strands."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+foundation.workspace = true
+runtime.workspace = true
+strand.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ping"
+path = "src/main.rs"

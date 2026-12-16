@@ -4,7 +4,7 @@ use foundation::{
     address::{ADDRESS_WIRE_BYTE_COUNT, Address},
     observation::{STATISTICS_RECORD_BYTE_COUNT, encode},
     tag::Tag,
-    userland::{SNAPSHOT, STATISTICS},
+    user_land::{SNAPSHOT, STATISTICS},
 };
 use runtime::{
     execution::monotonic_nanoseconds,
@@ -26,7 +26,7 @@ async fn statistics_worker(context: StrandContext) -> Exit {
     loop {
         let request = context.receive(Selector::ANY).await;
         #[cfg(feature = "recovery")]
-        if request.tag == foundation::userland::CRASH {
+        if request.tag == foundation::user_land::CRASH {
             return Err(Failure { code: 1 });
         }
         let (address, correlation) = request
@@ -87,7 +87,7 @@ impl Observatory {
     #[cfg(feature = "recovery")]
     fn verify_restart(mut self) -> Option<Self> {
         let old = self.steward.child_address(WORKER)?;
-        self.dispatch(foundation::userland::CRASH, &[])?;
+        self.dispatch(foundation::user_land::CRASH, &[])?;
         let new = self.steward.child_address(WORKER)?;
         (old != new && !self.executor.is_alive(old) && self.executor.is_alive(new)).then_some(self)
     }

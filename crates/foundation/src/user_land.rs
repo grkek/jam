@@ -48,6 +48,10 @@ pub const UNBIND: Tag = Tag::new(0x4a41, 10);
 pub const BINDING_RESULT: Tag = Tag::new(0x4a41, 11);
 /// Opaque test transport between Kernel Steward and System Steward.
 pub const DISCOVERY_LINK: Tag = Tag::new(0x4a41, 12);
+/// Tag for ping messages sent from the ping service to the genesis actor.
+pub const PING: Tag = Tag::new(0x4a41, 13);
+/// Tag for pong messages sent from the genesis actor to the ping service.
+pub const PONG: Tag = Tag::new(0x4a41, 14);
 
 /// Ask System Steward for an authenticated export.
 pub const REMOTE_LOOKUP: Tag = Tag::new(0x4a41, 13);

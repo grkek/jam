@@ -248,7 +248,7 @@ fn build_image(
                     frames,
                     private_value,
                     program,
-                    name == foundation::userland::SYSTEM_STEWARD,
+                    name == foundation::user_land::SYSTEM_STEWARD,
                 )
             })
             .ok_or(SpawnError::OutOfMemory)?

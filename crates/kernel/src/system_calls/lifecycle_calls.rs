@@ -12,7 +12,7 @@ use foundation::{
     name::Name,
     supervision::{admits_commitment, child_budget, decode_spawn_flags, may_terminate},
     system_call_status::SystemCallStatus,
-    userland::{KERNEL_STEWARD, SYSTEM_STEWARD},
+    user_land::{KERNEL_STEWARD, SYSTEM_STEWARD},
 };
 
 use super::messaging_calls::{answer, arguments, caller, local_address, with_caller};

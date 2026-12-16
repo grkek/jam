@@ -37,7 +37,7 @@ cargo xtask build --board raspberry-pi-4         # build Raspberry Pi 4
 cargo xtask build --release                      # build every board in release mode
 cargo xtask run                                  # boot QEMU virtual board with eight cores
 cargo xtask run-raspberry-pi-4                   # boot QEMU on Raspberry Pi 4 board
-cargo xtask recovery                             # verify supervised userland in QEMU
+cargo xtask recovery                             # verify supervised user-land in QEMU
 cargo xtask recovery --board raspberry-pi-4
 cargo xtask discovery                            # verify VirtIO Ethernet discovery and capture both broadcasts
 cargo xtask remote                               # verify hybrid encrypted named messaging between QEMU guests

@@ -2,10 +2,10 @@
 use super::{EarlyConsole, LocalAddress, MessageMetadata, information, stop, tell_actor};
 use crate::memory::address_translation::physical_to_virtual;
 use core::fmt;
-use foundation::userland::DISCOVERY_LINK;
+use foundation::user_land::DISCOVERY_LINK;
 
 const BUFFER: usize = if cfg!(feature = "swim") {
-    foundation::userland::PROVISIONING_LIMIT
+    foundation::user_land::PROVISIONING_LIMIT
 } else {
     256
 };

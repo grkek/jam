@@ -12,7 +12,7 @@ use foundation::{
 };
 
 /// Maximum number of pinned stations, including the local one.
-pub const COUNT: usize = foundation::userland::STATION_LIMIT;
+pub const COUNT: usize = foundation::user_land::STATION_LIMIT;
 /// At least one indirect helper is required.
 pub const MINIMUM: usize = 3;
 /// A verified inbound frame is either an application message or a probe reply to send.

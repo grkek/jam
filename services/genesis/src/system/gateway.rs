@@ -4,7 +4,7 @@ use distribution::remote::{Exports, valid};
 use foundation::{
     address::{Address, RemoteAddress},
     node_identifier::NodeIdentifier,
-    userland::INBOUND,
+    user_land::INBOUND,
 };
 use runtime::routing::remote;
 
@@ -41,7 +41,7 @@ impl Gateway {
             return None;
         }
         // The caller supplies the destination only. Source comes from the kernel.
-        let mut body = [0; 36 + foundation::userland::REMOTE_PAYLOAD_LIMIT];
+        let mut body = [0; 36 + foundation::user_land::REMOTE_PAYLOAD_LIMIT];
         let mut offset = 0;
         for part in [
             b"JAM\x03".as_slice(),

@@ -2,7 +2,7 @@
 //! The same EL0 protocol runs in both guests.
 use super::{LocalAddress, check, monotonic_nanoseconds, require, send};
 use distribution::{Announcement, Peers};
-use foundation::{node_identifier::NodeIdentifier, userland::DISCOVERY_LINK};
+use foundation::{node_identifier::NodeIdentifier, user_land::DISCOVERY_LINK};
 
 pub(super) struct Discovery {
     registry: Option<LocalAddress>,

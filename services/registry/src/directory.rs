@@ -3,7 +3,7 @@ use foundation::{
     address::LocalAddress,
     name::Name,
     system_call_status::SystemCallStatus as Status,
-    userland::{KERNEL_STEWARD, REGISTRY_NAME, SYSTEM_STEWARD},
+    user_land::{KERNEL_STEWARD, REGISTRY_NAME, SYSTEM_STEWARD},
 };
 
 /// The watch budget bounds distinct targets separately from alias storage.
@@ -112,7 +112,7 @@ impl Directory {
             };
         }
         if name.as_str().starts_with("Peer.")
-            && self.public_bindings(targets).count() >= foundation::userland::EXPORT_LIMIT
+            && self.public_bindings(targets).count() >= foundation::user_land::EXPORT_LIMIT
         {
             return Err(Status::BudgetExhausted);
         }

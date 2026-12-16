@@ -189,7 +189,7 @@ fn only_live_public_aliases_consume_the_export_budget() {
         .update(&mut actors, OWNER, OWNER, KEY, OLD, true)
         .unwrap();
     assert_eq!(directory.public_bindings(&actors).count(), 0);
-    for index in 0..foundation::userland::EXPORT_LIMIT {
+    for index in 0..foundation::user_land::EXPORT_LIMIT {
         let name = format!("Peer.Service{index}");
         directory
             .update(&mut actors, OWNER, OWNER, name.as_bytes(), OLD, true)
@@ -201,7 +201,7 @@ fn only_live_public_aliases_consume_the_export_budget() {
     );
     assert_eq!(
         directory.public_bindings(&actors).count(),
-        foundation::userland::EXPORT_LIMIT
+        foundation::user_land::EXPORT_LIMIT
     );
     actors.dead = Some(OLD);
     assert_eq!(directory.public_bindings(&actors).count(), 0);

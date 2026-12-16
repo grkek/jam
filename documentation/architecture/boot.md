@@ -47,7 +47,7 @@ target will survive until the next send. Bindings are local and volatile.
 An ordinary EL0 client can request live statistics with the following call.
 
 ```rust
-use foundation::{name::Name, userland::SNAPSHOT};
+use foundation::{name::Name, user_land::SNAPSHOT};
 use runtime::routing::tell_named_actor;
 
 let destination = tell_named_actor(

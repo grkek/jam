@@ -17,7 +17,7 @@ use distribution::{
 use foundation::{
     address::Address,
     system_call_status::SystemCallStatus,
-    userland::{
+    user_land::{
         DISCOVERY_LINK, OUTBOUND, REMOTE_LOOKUP, REMOTE_RESOLVED, STATION_BASE, SYSTEM_STEWARD,
     },
 };
@@ -258,7 +258,7 @@ impl Discovery {
             }
             return true;
         }
-        if input.tag == REMOTE_LOOKUP || input.tag == foundation::userland::COMPARE_PROVIDER {
+        if input.tag == REMOTE_LOOKUP || input.tag == foundation::user_land::COMPARE_PROVIDER {
             let address = self.lookup(parent, input);
             let _ = inbox::tell_actor(
                 input.sender,

@@ -11,8 +11,11 @@ use crate::{
     resource_budget::ResourceBudget,
 };
 
-/// The program a spawn starts when it asks for Genesis. It is the only program built into the kernel.
+/// The program a spawn starts when it asks for Genesis.
 pub const GENESIS_PROGRAM: u64 = 0;
+
+/// The program a spawn starts when it asks for Ping.
+pub const PING_PROGRAM: u64 = 1;
 
 /// Spawn flag: the child is tethered to its parent. Absent means untethered.
 pub const SPAWN_TETHERED: u64 = 1 << 0;

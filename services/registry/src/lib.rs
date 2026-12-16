@@ -9,7 +9,7 @@ use foundation::{
     name::Name,
     observation::State,
     system_call_status::SystemCallStatus,
-    userland::{BIND, BINDING_RESULT, LOOKUP, REGISTRY_NAME, RESOLVED, UNBIND},
+    user_land::{BIND, BINDING_RESULT, LOOKUP, REGISTRY_NAME, RESOLVED, UNBIND},
 };
 use runtime::{
     inbox::{ReceivedMessage, tell_actor},

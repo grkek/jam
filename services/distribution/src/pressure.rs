@@ -1,5 +1,5 @@
 //! Receiver-local placement policy. All wire values are bounded percentages.
-use foundation::{observation::StatisticsRecord, userland::EXPORT_LIMIT};
+use foundation::{observation::StatisticsRecord, user_land::EXPORT_LIMIT};
 
 /// Ignore aging load observations before the route's longer directory lease ends.
 pub const FRESH_FOR: u64 = 5_000_000_000;
