@@ -2,6 +2,7 @@
 //! Announcements identify candidates only. They do not prove key ownership.
 #![no_std]
 extern crate alloc;
+pub mod raft;
 
 use foundation::{
     address::{Address, LocalAddress, RemoteAddress},

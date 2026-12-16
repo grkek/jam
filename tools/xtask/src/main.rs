@@ -786,10 +786,21 @@ fn execute() -> Result<(), String> {
                 "100-node membership simulation",
             )
         }
-        "swim" | "mesh" | "registry" | "placement" | "remote-spawn" | "autoscale" => {
+        "swim" | "mesh" | "registry" | "placement" | "remote-spawn" | "autoscale" | "replicas"
+        | "failover" | "raft" => {
+            if command == "raft" {
+                options.nodes = Some(3);
+                options.topology = Some("0-1,0-2,1-2".into());
+                options.failures = Some(0);
+            }
+            if command == "failover" {
+                options.nodes = Some(5);
+                options.topology = Some("0-1,0-2,1-3,1-4,2-3,2-4".into());
+                options.failures = Some(0);
+            }
             if matches!(
                 command.as_str(),
-                "registry" | "placement" | "remote-spawn" | "autoscale"
+                "registry" | "placement" | "remote-spawn" | "autoscale" | "replicas"
             ) {
                 options.nodes = Some(5);
                 options.topology = Some("0-2,0-3,3-4,4-1".into());
@@ -886,6 +897,9 @@ fn print_usage() {
          test                        run host tests (--release supported)\n  \
          cryptography-benchmark      measure hybrid sessions and encrypted records on the host\n  \
          identity                    verify hybrid identity proofs on the host\n  \
+         raft                        verify elections, quorum writes, partition repair and restore\n  \
+         failover                    verify worker recovery, controller handoff and orphan cleanup\n  \
+         replicas                    verify two independent pressure-driven replica leases\n  \
          autoscale                   verify automatic replica creation, routing and retirement\n  \
          remote-spawn                verify supervised catalog spawning on five guests\n  \
          placement                   verify load-aware replica selection on five guests\n  \

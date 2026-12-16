@@ -38,6 +38,7 @@ pub(super) struct Discovery {
     registry: Option<LocalAddress>,
     application: Option<LocalAddress>,
     provider: bool,
+    loaded_actor: Option<LocalAddress>,
     scaling: super::scaling::Scaling,
     sampler: super::pressure::Sampler,
     next_snapshot: u64,
@@ -49,6 +50,7 @@ pub(super) struct Discovery {
     membership: Option<Membership>,
     mesh: Option<Mesh>,
     entropy: Option<[u8; 32]>,
+    raft: super::consensus::Driver,
     active: bool,
     previous: [(State, u64); COUNT],
     indirect: u64,
@@ -133,6 +135,7 @@ impl Discovery {
             registry: None,
             application: None,
             provider: false,
+            loaded_actor: None,
             scaling: super::scaling::Scaling::default(),
             sampler: super::pressure::Sampler::default(),
             next_snapshot: 0,
@@ -144,6 +147,7 @@ impl Discovery {
             membership: None,
             mesh: None,
             entropy: None,
+            raft: super::consensus::Driver::default(),
             active: false,
             previous: [(State::Unknown, 0); COUNT],
             indirect: 0,
@@ -345,6 +349,7 @@ impl Discovery {
         let now = require(monotonic_nanoseconds());
         match event {
             24 => self.active = true,
+            40 => self.raft.control(parent, membership.station(), bytes, now),
             36 => audit_slots(parent, bytes),
             37 => self.scaling.configure(bytes),
             32 | 34 => {
@@ -358,11 +363,7 @@ impl Discovery {
                     self.trial = Some(*stage);
                 }
             }
-            30 => {
-                if let (Some(actor), [b'Q', enabled @ (0 | 1)]) = (self.application, bytes) {
-                    send(actor, BACKLOG, u64::from(*enabled), &[]);
-                }
-            }
+            30 => self.workload(bytes),
             29 => {
                 if let [b'P', enabled @ (0 | 1)] = bytes {
                     self.provider = *enabled == 1;
@@ -409,6 +410,12 @@ impl Discovery {
                         let _ = encrypted(mesh, parent, membership, to, frame);
                     }
                     Some(Incoming::Application(peer, body)) => {
+                        if body.starts_with(distribution::raft::MAGIC) {
+                            if membership.peer(from) == Some(peer) {
+                                self.raft.packet(parent, from, body, now);
+                            }
+                            return;
+                        }
                         if self.gateway.deliver(&self.local, peer, body).is_some() {
                             // Bind the observed return path to the delivered JAM v3 correlation.
                             self.received_path = path.or(Some((from, 1))).and_then(|route| {
@@ -424,6 +431,16 @@ impl Discovery {
         }
         self.report_view(parent);
     }
+    fn workload(&mut self, bytes: &[u8]) {
+        let public = self.local.lookup(SERVICE.as_str().as_bytes());
+        if let (Some(actor), [b'Q', enabled @ (0 | 1)]) =
+            (self.loaded_actor.or(public).or(self.application), bytes)
+        {
+            send(actor, BACKLOG, u64::from(*enabled), &[]);
+            self.loaded_actor = (*enabled == 1).then_some(actor);
+        }
+    }
+
     fn timer(&mut self, parent: LocalAddress, now: u64) {
         let (Some(membership), Some(mesh)) = (&mut self.membership, &mut self.mesh) else {
             return;
@@ -456,6 +473,23 @@ impl Discovery {
         }
         if !self.active {
             return;
+        }
+        for (index, body) in self.raft.tick(parent, now) {
+            if let Some((to, frame)) = membership
+                .peer(usize::from(index))
+                .and_then(|peer| membership.send(peer, &body, &mut output))
+            {
+                let _ = encrypted(mesh, parent, membership, to, frame);
+            }
+        }
+        // Release deferred work before a withdrawn worker's FIFO drain barrier.
+        if let Some(actor) = self
+            .loaded_actor
+            .filter(|actor| !self.local.contains(*actor))
+        {
+            if inbox::tell_actor(actor, BACKLOG, 0, &[]).is_ok() {
+                self.loaded_actor = None;
+            }
         }
         if let Some((next, packet)) = self.scaling.tick(
             now,
@@ -571,17 +605,20 @@ impl Discovery {
     }
 }
 
-/// Use ordinary application IPC to prove route withdrawal and restoration.
-pub(super) fn application(record: &mut [u8]) -> ! {
-    let gateway = require(inbox::find_actor_by_name(SYSTEM_STEWARD.as_str()));
-    let mut pending = None;
-    let mut loaded = false;
-    let genesis = require(inbox::find_actor_by_name(Name::GENESIS.as_str()));
-    let mut client = spawning::Client::default();
-    loop {
+/// Only the private launcher can inject or release this test workload.
+#[derive(Default)]
+pub(super) struct Workload {
+    loaded: bool,
+}
+impl Workload {
+    pub(super) fn receive<'a>(
+        &self,
+        gateway: LocalAddress,
+        record: &'a mut [u8],
+    ) -> ReceivedMessage<'a> {
         // During the drill, continue serving the gateway while deferring
         // low-priority work. The backlog consumes real kernel pool slots.
-        let input = if loaded {
+        if self.loaded {
             require(inbox::await_matching(
                 inbox::MessageSelector {
                     sender: Some(gateway),
@@ -591,13 +628,12 @@ pub(super) fn application(record: &mut [u8]) -> ! {
             ))
         } else {
             receive(record)
-        };
-        if client.handle(gateway, genesis, &input) {
-            continue;
         }
+    }
+    pub(super) fn handle(&mut self, gateway: LocalAddress, input: &ReceivedMessage<'_>) -> bool {
         let id = input.correlation;
         if input.sender == gateway && input.tag == BACKLOG {
-            if id == 1 && !loaded {
+            if id == 1 && !self.loaded {
                 let own = require(inbox::current_address());
                 let ([_version, _, _, _, _, _, _, capacity], _) = require(
                     runtime::observation::read_census(u64::from(own.slot_index())),
@@ -608,12 +644,33 @@ pub(super) fn application(record: &mut [u8]) -> ! {
                     }
                 }
             }
-            loaded = id == 1;
-            continue;
+            self.loaded = id == 1;
+            return true;
         }
         if input.tag == QUEUED {
+            return true;
+        }
+
+        false
+    }
+}
+
+/// Use ordinary application IPC to prove route withdrawal and restoration.
+pub(super) fn application(record: &mut [u8]) -> ! {
+    let gateway = require(inbox::find_actor_by_name(SYSTEM_STEWARD.as_str()));
+    let mut pending = None;
+    let mut workload = Workload::default();
+    let genesis = require(inbox::find_actor_by_name(Name::GENESIS.as_str()));
+    let mut client = spawning::Client::default();
+    loop {
+        let input = workload.receive(gateway, record);
+        if workload.handle(gateway, &input) {
             continue;
         }
+        if client.handle(gateway, genesis, &input) {
+            continue;
+        }
+        let id = input.correlation;
         if input.sender == gateway && input.tag == TRY {
             pending = match tell_named_actor(SERVICE, ECHO, id, &id.to_le_bytes(), 2_000_000_000) {
                 Ok(target @ Address::Remote(_)) => Some((target, id)),

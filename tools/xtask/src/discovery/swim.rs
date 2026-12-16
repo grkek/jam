@@ -1,9 +1,12 @@
 //! Private Ethernet switch with deterministic partitions. Only the guests
 //! run membership timers. The switch matches ciphertext to private guest receipts.
+mod failover;
 mod identity;
 #[cfg(test)]
 mod mesh_tests;
 mod native;
+mod raft;
+mod replicas;
 mod scaling;
 mod spawning;
 use super::{Board, Options, benchmark, build_board, decode, launch_network};
@@ -629,7 +632,7 @@ pub(crate) fn run(root: &Path, options: &Options, command: &str) -> Result<(), S
             ports.push(port);
         }
         if let Some(topology) = graph {
-            native::exercise(&mut guests, &mut ports, &events, topology, command)
+            native::exercise(&mut guests, &mut ports, &events, topology, command, root)
         } else {
             exercise(&network, &mut guests, &mut ports, &events)
         }

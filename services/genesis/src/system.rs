@@ -1,5 +1,7 @@
 //! Permanent EL0 supervisors. The parent installs a watch before releasing
 //! a worker from its bootstrap receive. Children cascade when the parent ends.
+#[cfg(feature = "swim")]
+mod consensus;
 #[cfg(all(feature = "discovery", not(any(feature = "remote", feature = "swim"))))]
 mod discovery;
 #[cfg(feature = "swim")]

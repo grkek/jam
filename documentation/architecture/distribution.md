@@ -675,8 +675,89 @@ and observes its farewell. The drill checks that both generations handled
 calls, each increased the occupied actor count by one, and each retirement
 restored the baseline. It requires fresh primary replies after withdrawal.
 
-This policy targets one stateless service with one additional replica per
-controller. Lease and request state are volatile. Leases do not guarantee
+This drill grants one additional replica for a stateless service. Lease and request state are volatile. Leases do not guarantee
 global uniqueness during partitions. Drain covers calls admitted to the
 worker inbox. A caller with an outdated directory can still miss a reply
 and must handle its own timeout. There is no migration of actor state.
+
+## Phase 5.5 two independent replica leases
+
+Run `cargo xtask replicas --release` to exercise one primary and up to
+two additional workers. Node 0 monitors the primary on node 2. Nodes 1
+and 4 independently grant node 0 permission to lease a local echo worker.
+Node 3 relays traffic. Both targets remain subject to local admission,
+one worker per host, and the Phase 5.4 pressure and lease timings.
+
+The first pressure window follows the configured primary. The second
+follows the worker address returned by the first broker. The controller
+matches the authenticated broker and correlation on each reply, then
+checks the worker's node, slot and generation against the live directory.
+The second window can advance only while the first is hot. Missing,
+stale or mismatched evidence resets the second window. When additional
+capacity is needed, the mesh may seek a host beyond the cheapest catalog.
+An authenticated directory and sufficient headroom are still required.
+
+Each slot retains a target, a worker generation and a renewal schedule.
+A shared request sequence prevents number reuse when a host changes
+slots. One node cannot fill both slots. A late reply cannot clear a
+newer lease. Controller state is volatile and the limit is per controller.
+This does not establish a cluster-wide replica count across partitions.
+
+The launcher checks both hosts' occupied actor counts at baseline, with
+one worker, with two workers, after the second drains, and after the first
+drains. It injects real queued work into the primary, then the first
+worker, and releases those backlogs in reverse order. Each transition
+requires two fresh named replies from the expected provider. The drill
+accepts either eligible host as the first worker. The earlier
+`cargo xtask autoscale --release` still exercises single-host renewal.
+
+## Phase 5.6 replica recovery and controller handoff
+
+Run `cargo xtask failover --release` on the virtual board. Five guests use
+the encrypted mesh. Node 0 issues ordinary named calls, node 2 hosts the
+primary and node 1 supplies a single replica slot. Nodes 3 and 4 observe
+primary pressure independently. Both use the existing catalog, request
+numbers and renewal protocol. The launcher sets the initial pins and
+workload, injects one actor fault and blocks Ethernet ports. It never
+chooses a replacement address or issues a promotion command.
+
+### Host-local authority
+
+The optional two-pin grant names a preferred controller and a standby.
+The pins must be distinct hybrid identities. The existing single-pin
+grants still work. Genesis serializes admission and holds separate
+request histories for the two identities. An accepted preferred request
+starts an eight-second priority window on the host's monotonic clock.
+After a quiet interval longer than one lease, the first standby request
+also starts a new window so an idle service gives the preferred controller
+time to respond to renewed demand.
+
+The standby receives `WouldBlock` while priority remains or the watched
+child still exists. A missed renewal alone cannot release a live slot.
+At expiry the host withdraws the alias, waits for its gateway snapshot,
+drains admitted calls and observes the worker's farewell. The next eligible
+standby allocation transfers authority. A failed allocation leaves the
+preferred grant intact. Once transferred, the former owner receives
+`PermissionDenied` even if it reconnects with a larger request number.
+Replaying the grant cannot reset this decision.
+
+### What the drill checks
+
+1. Apply inbox pressure and require the standby to wait while the preferred
+   controller's worker serves named calls. Inject a breakpoint through the
+   private launcher. Accept only the expected worker's fault.
+2. Verify a different generation serves calls under continued pressure.
+   The old request returns `ActorNotFound` and the controller uses a new
+   request number. The temporary worker has no independent restart loop.
+3. Isolate node 3 in both directions. Match the drained worker address,
+   the standby's authenticated allocation result and fresh named replies.
+4. Restore node 3, require an explicit denial and verify continued service.
+   Then isolate both controllers while leaving the primary loaded.
+5. Require the last worker to drain, verify the host's occupied actor count
+   returns to its baseline, release the workload and verify primary replies.
+
+The handoff is one-way for this Genesis lifetime and applies independently
+on each host. It provides neither cluster-wide leader election nor durable
+ownership across reboots. Reclamation assumes the host, Registry, gateway
+and draining worker continue to make progress. Calls in flight at the
+instant of a fault may time out. No application request is replayed.

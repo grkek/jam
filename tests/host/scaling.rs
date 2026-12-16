@@ -153,3 +153,87 @@ fn refused_catalog_backs_off_without_invalidating_the_replacement() {
         Some(active)
     );
 }
+
+fn plan(
+    controller: &mut Controller,
+    time: u64,
+    worker_generation: u32,
+    load: u8,
+    hosts: &[u8],
+) -> [Option<Renewal>; 2] {
+    let mut worker = provider(2, time, load);
+    worker.address = RemoteAddress::new(node(2), LocalAddress::new(12, worker_generation));
+    controller.plan(
+        time * SECOND,
+        Some(&provider(1, time, 75)),
+        [worker].into_iter(),
+        hosts.iter().map(|&id| provider(id, time, 0)),
+    )
+}
+
+#[test]
+fn only_confirmed_current_worker_pressure_can_expand_capacity() {
+    let mut controller = Controller::new(node(1));
+    let hosts = [1, 2, 3, 4];
+    assert_eq!(plan(&mut controller, 0, 1, 75, &hosts), [None, None]);
+    let [Some(first), None] = plan(&mut controller, 2, 1, 75, &hosts) else {
+        panic!("expected first worker")
+    };
+    assert_eq!(first.target.node_identifier(), node(2));
+    assert_eq!(plan(&mut controller, 5, 1, 75, &hosts), [Some(first), None]);
+    controller.confirmed(first, LocalAddress::new(12, 1));
+    assert_eq!(plan(&mut controller, 6, 1, 75, &hosts), [Some(first), None]);
+    assert_eq!(plan(&mut controller, 8, 2, 75, &hosts), [Some(first), None]);
+    assert_eq!(plan(&mut controller, 9, 1, 75, &hosts), [Some(first), None]);
+    assert_eq!(
+        plan(&mut controller, 11, 1, 75, &[1, 2]),
+        [Some(first), None]
+    );
+    assert!(controller.needs_another_host());
+    let [Some(active), Some(second)] = plan(&mut controller, 12, 1, 75, &hosts) else {
+        panic!("missing second worker")
+    };
+    assert_eq!(active, first);
+    assert_eq!(second.target.node_identifier(), node(3));
+    assert!(second.number > first.number);
+    assert!(!controller.needs_another_host());
+    for time in 13..17 {
+        assert_eq!(
+            plan(&mut controller, time, 1, 0, &hosts),
+            [Some(first), Some(second)]
+        );
+    }
+    assert_eq!(plan(&mut controller, 17, 1, 0, &hosts), [Some(first), None]);
+}
+
+#[test]
+fn independent_refusal_and_replayed_reply_leave_other_slot_unchanged() {
+    let mut controller = Controller::new(node(1));
+    let hosts = [2, 3, 4];
+    plan(&mut controller, 0, 1, 75, &hosts);
+    let [Some(first), None] = plan(&mut controller, 2, 1, 75, &hosts) else {
+        panic!("missing worker")
+    };
+    controller.confirmed(first, LocalAddress::new(12, 1));
+    plan(&mut controller, 3, 1, 75, &hosts);
+    let [_, Some(second)] = plan(&mut controller, 5, 1, 75, &hosts) else {
+        panic!("missing second worker")
+    };
+    controller.refused(second, 5 * SECOND);
+    let [Some(kept), Some(new)] = plan(&mut controller, 6, 1, 75, &hosts) else {
+        panic!("missing replacement")
+    };
+    assert_eq!(kept, first);
+    assert_eq!(new.target.node_identifier(), node(4));
+    controller.retired(second, 6 * SECOND);
+    assert_eq!(
+        plan(&mut controller, 7, 1, 75, &hosts),
+        [Some(first), Some(new)]
+    );
+    controller.retired(first, 7 * SECOND);
+    controller.confirmed(first, LocalAddress::new(12, 1));
+    let [Some(next), None] = plan(&mut controller, 8, 1, 75, &hosts) else {
+        panic!("stale confirmation accepted")
+    };
+    assert!(next.number > new.number);
+}

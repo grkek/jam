@@ -148,7 +148,6 @@ impl Mesh {
         name: &[u8],
         out: &'a mut [u8; LIMIT],
     ) -> Option<(usize, &'a [u8])> {
-        let graph = self.graph.as_ref()?;
         let ceiling = self
             .best(group, name)
             .map_or(u32::MAX, |provider| provider.score);
@@ -164,6 +163,27 @@ impl Mesh {
         } else {
             ceiling
         };
+        self.probe_candidate(group, name, ceiling, out)
+    }
+
+    /// A busy replica may need a second host beyond the cheapest known catalog.
+    pub fn demand_another_host<'a>(
+        &mut self,
+        group: &mut Membership,
+        name: &[u8],
+        out: &'a mut [u8; LIMIT],
+    ) -> Option<(usize, &'a [u8])> {
+        self.probe_candidate(group, name, u32::MAX, out)
+    }
+
+    fn probe_candidate<'a>(
+        &mut self,
+        group: &mut Membership,
+        name: &[u8],
+        ceiling: u32,
+        out: &'a mut [u8; LIMIT],
+    ) -> Option<(usize, &'a [u8])> {
+        let graph = self.graph.as_ref()?;
         let index = graph.candidate(name, |i| {
             graph.cost(i).is_some_and(|cost| cost <= ceiling)
                 && self.pins.get(i).is_some_and(Option::is_some)

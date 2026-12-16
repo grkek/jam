@@ -142,7 +142,13 @@ pub(super) fn exercise(
     events: &mpsc::Receiver<(usize, Event)>,
     mut topology: Topology,
     command: &str,
+    root: &Path,
 ) -> Result<(), String> {
+    let mut consensus = raft::Drill::default();
+    let failover = command == "failover";
+    let mut recovery = failover::Drill::default();
+    let multiple = command == "replicas";
+    let mut replicas = replicas::Drill::default();
     let autoscale = command == "autoscale";
     let registry = autoscale || matches!(command, "registry" | "placement");
     let mut scaling = scaling::Drill::default();
@@ -172,6 +178,21 @@ pub(super) fn exercise(
             })?;
         match event {
             Event::Serial(line) => {
+                if command == "raft" && active && consensus.serial(source, &line, guests)? {
+                    println!("Raft passed. {records} unicast frames, {dropped} dropped.");
+                    return Ok(());
+                }
+                if failover
+                    && active
+                    && recovery.serial(
+                        source,
+                        &line,
+                        pins.as_ref().ok_or("missing pins")?,
+                        guests,
+                    )?
+                {
+                    continue;
+                }
                 if line.contains("Fatal:")
                     || line.contains("PANIC")
                     || line.contains(" fault on core ")
@@ -184,19 +205,35 @@ pub(super) fn exercise(
                     }
                     ready[source] = true;
                     if ready.iter().all(|&x| x) {
-                        let group = provision(guests, true, if autoscale { 2 } else { 1 })?;
+                        let group = provision(
+                            guests,
+                            true,
+                            if autoscale || multiple || failover {
+                                2
+                            } else {
+                                1
+                            },
+                        )?;
                         enroll(guests, &group, false)?;
                         pins = Some(group);
                         since = Instant::now();
                     }
                 }
                 if let Some((_, hex)) = line.split_once("Discovery frame 38 ") {
+                    if multiple && active {
+                        replicas.retired(source, &decode(hex)?, guests)?;
+                        continue;
+                    }
                     if !autoscale || source != 1 || !active {
                         return Err("unexpected retirement".into());
                     }
                     scaling.retired(&decode(hex)?, guests)?;
                 }
                 if let Some((_, hex)) = line.split_once("Discovery frame 36 ") {
+                    if multiple && active {
+                        replicas.census(source, &decode(hex)?, guests)?;
+                        continue;
+                    }
                     if autoscale && source == 1 && active {
                         scaling.census(&decode(hex)?, guests)?;
                         continue;
@@ -240,7 +277,8 @@ pub(super) fn exercise(
                         .ok_or("unknown identity")?;
                     if group.connected[source][peer]
                         || !(topology.edges[source][peer]
-                            || active && matches!((source, peer), (0, 1) | (1, 0)))
+                            || active && matches!((source, peer), (0, 1) | (1, 0))
+                            || active && multiple && matches!((source, peer), (0, 4) | (4, 0)))
                     {
                         return Err("unexpected hybrid session".into());
                     }
@@ -274,7 +312,9 @@ pub(super) fn exercise(
                     let latency =
                         u64::from_le_bytes(report[11..19].try_into().map_err(|_| "latency")?);
                     let group = pins.as_ref().ok_or("no group")?;
-                    if !(provider == 1 || registry && provider == 2)
+                    if !(provider == 1
+                        || (registry || failover) && provider == 2
+                        || multiple && matches!(provider, 2 | 4))
                         || !group.connected[0][provider]
                         || !group.connected[provider][0]
                         || last >= count
@@ -287,6 +327,30 @@ pub(super) fn exercise(
                         continue;
                     }
                     previous = id;
+                    if failover {
+                        if provider != last || hops != 1 {
+                            return Err("unexpected failover route".into());
+                        }
+                        if recovery.echo(provider, guests)? {
+                            println!(
+                                "Failover passed. Worker replaced, standby promoted, former controller fenced and orphans reclaimed. {records} unicast frames, {dropped} dropped."
+                            );
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    if multiple {
+                        if !matches!((provider, last, hops), (1, 3, 3) | (4, 3, 2) | (2, 2, 1)) {
+                            return Err("invalid replica path".into());
+                        }
+                        if replicas.echo(provider, guests)? {
+                            println!(
+                                "Replica scaling passed. Both workers drained independently, {records} unicast frames."
+                            );
+                            return Ok(());
+                        }
+                        continue;
+                    }
                     if registry {
                         if !matches!((provider, last, hops), (1, 3, 3) | (2, 2, 1)) {
                             return Err("unexpected provider path".into());
@@ -368,7 +432,10 @@ pub(super) fn exercise(
                         return Err("invalid beacon".into());
                     }
                     for (peer, port) in ports.iter_mut().enumerate() {
-                        if topology.edges[source][peer] {
+                        if topology.edges[source][peer]
+                            && !recovery.blocked(source, peer)
+                            && !consensus.blocked(source, peer)
+                        {
                             deliver(port, &frame)?;
                         }
                     }
@@ -382,6 +449,8 @@ pub(super) fn exercise(
                     }
                     records += 1;
                     if !topology.edges[source][target]
+                        || recovery.blocked(source, target)
+                        || consensus.blocked(source, target)
                         || topology.loss != 0 && records % topology.loss == 0
                     {
                         dropped += 1;
@@ -411,6 +480,15 @@ pub(super) fn exercise(
                             "All neighbour sessions ready after {:?}. Starting lookups.",
                             since.elapsed()
                         );
+                        if failover {
+                            recovery.begin(group, guests)?;
+                        }
+                        if command == "raft" {
+                            consensus.begin(root, group, guests)?;
+                        }
+                        if multiple {
+                            replicas.begin(group, guests)?;
+                        }
                         if autoscale {
                             scaling.begin(group, guests)?;
                         }

@@ -123,3 +123,124 @@ fn only_canonical_records_decode() {
         Some(Err(Status::PermissionDenied))
     );
 }
+
+#[test]
+fn standby_waits_for_both_expiry_and_farewell_then_fences_old_controller() {
+    use distribution::{admission::Authority, scaling::LEASE};
+    let mut authority = Authority::default();
+    let owner = caller(3, 1);
+    let backup = caller(4, 1);
+    let pin = owner.node_identifier();
+    let second = backup.node_identifier();
+    assert!(!authority.grant(pin, Some(pin)));
+    assert!(!authority.grant(pin, Some(NodeIdentifier::from_ed25519_public_key(&[1; 32]))));
+    assert!(authority.grant(pin, Some(second)));
+    let first = LocalAddress::new(6, 1);
+    let replacement = LocalAddress::new(6, 2);
+    let denied = || panic!("unexpected allocation");
+    let original = Request::echo(71);
+    let takeover = Request::echo(1);
+    assert_eq!(
+        authority.admit(0, backup, takeover, None, denied),
+        Err(Status::WouldBlock)
+    );
+    assert_eq!(
+        authority.admit(1, owner, original, None, || Ok(first)),
+        Ok(first)
+    );
+    assert_eq!(
+        authority.admit(10, owner, original, Some(first), denied),
+        Ok(first)
+    );
+    assert_eq!(
+        authority.admit(LEASE + 9, backup, takeover, None, denied),
+        Err(Status::WouldBlock)
+    );
+    assert_eq!(
+        authority.admit(LEASE + 10, backup, takeover, Some(first), denied),
+        Err(Status::WouldBlock)
+    );
+    assert_eq!(
+        authority.admit(LEASE + 11, backup, takeover, None, || Ok(replacement)),
+        Ok(replacement)
+    );
+    assert!(authority.grant(pin, Some(second)));
+    assert!(!authority.grant(second, Some(pin)));
+    assert!(!authority.grant(pin, None));
+    assert_eq!(
+        authority.admit(LEASE + 12, backup, takeover, Some(replacement), denied),
+        Ok(replacement)
+    );
+    for number in [71, 72, u64::MAX] {
+        assert_eq!(
+            authority.admit(LEASE + 13, owner, Request::echo(number), None, denied),
+            Err(Status::PermissionDenied)
+        );
+    }
+    assert_eq!(
+        authority.admit(LEASE + 14, backup, takeover, None, denied),
+        Err(Status::ActorNotFound)
+    );
+}
+
+#[test]
+fn failed_standby_allocation_does_not_transfer_authority() {
+    use distribution::{admission::Authority, scaling::LEASE};
+    let mut authority = Authority::default();
+    let owner = caller(3, 1);
+    let backup = caller(4, 1);
+    assert!(authority.grant(owner.node_identifier(), Some(backup.node_identifier())));
+    let denied = || panic!("unexpected allocation");
+    let request = Request::echo(1);
+    let worker = LocalAddress::new(6, 1);
+    assert_eq!(
+        authority.admit(0, caller(5, 1), request, None, denied),
+        Err(Status::PermissionDenied)
+    );
+    assert_eq!(
+        authority.admit(0, backup, Request::echo(0), None, denied),
+        Err(Status::InvalidArgument)
+    );
+    assert_eq!(
+        authority.admit(LEASE, backup, request, None, denied),
+        Err(Status::WouldBlock)
+    );
+    assert_eq!(
+        authority.admit(2 * LEASE, backup, request, None, || Err(
+            Status::BudgetExhausted
+        )),
+        Err(Status::BudgetExhausted)
+    );
+    assert_eq!(
+        authority.admit(2 * LEASE + 1, owner, request, None, || Ok(worker)),
+        Ok(worker)
+    );
+}
+
+#[test]
+fn idle_service_gives_preferred_controller_a_fresh_window() {
+    use distribution::{admission::Authority, scaling::LEASE};
+    let preferred = caller(3, 1);
+    let standby = caller(4, 1);
+    let mut authority = Authority::default();
+    assert!(authority.grant(preferred.node_identifier(), Some(standby.node_identifier())));
+    let old = LocalAddress::new(6, 1);
+    let new = LocalAddress::new(6, 2);
+    let denied = || panic!("unexpected allocation");
+    assert_eq!(
+        authority.admit(0, preferred, Request::echo(1), None, || Ok(old)),
+        Ok(old)
+    );
+    assert_eq!(
+        authority.admit(3 * LEASE, standby, Request::echo(1), None, denied),
+        Err(Status::WouldBlock)
+    );
+    assert_eq!(
+        authority.admit(3 * LEASE + 1, preferred, Request::echo(2), None, || Ok(new)),
+        Ok(new)
+    );
+    assert_eq!(
+        authority.admit(4 * LEASE, standby, Request::echo(1), Some(new), denied),
+        Err(Status::WouldBlock)
+    );
+}
