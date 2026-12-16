@@ -186,7 +186,7 @@ fn farewells_survive_a_full_inbox(record: &mut [u8]) {
         }
     }
     // Far more than a pool hiccup could explain: the inbox itself is what is full.
-    require(filled == 62);
+    require(filled == 512);
 
     // With no ordinary room left, every child's ending must still reach us.
     for child in children.iter().flatten() {
