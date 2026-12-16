@@ -56,3 +56,7 @@ path = "remote_spawn.rs"
 [[test]]
 name = "scaling"
 path = "scaling.rs"
+
+[[test]]
+name = "raft"
+path = "raft.rs"

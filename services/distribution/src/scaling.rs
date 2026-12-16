@@ -1,4 +1,4 @@
-//! Bounded, receiver-clock policy for one primary and one leased replica.
+//! Bounded, receiver-clock policy for one primary and up to two leased replicas.
 use crate::pressure::{FRESH_FOR, Provider};
 use foundation::{address::RemoteAddress, node_identifier::NodeIdentifier};
 
@@ -59,62 +59,137 @@ pub struct Renewal {
     pub number: u64,
 }
 
-/// One authorized controller per primary. No state grows with request count.
-pub struct Controller {
-    primary: NodeIdentifier,
+/// Maximum additional workers for one configured primary.
+pub const REPLICA_LIMIT: usize = 2;
+
+#[derive(Default)]
+struct Slot {
     window: Window,
     current: Option<Renewal>,
+    worker: Option<RemoteAddress>,
     next: u64,
     last_sent: u64,
+}
+
+impl Slot {
+    fn expire(&mut self, now: u64) {
+        if self.current.is_some() && now.saturating_sub(self.last_sent) >= LEASE {
+            self.current = None;
+            self.worker = None;
+        }
+    }
+    fn release(&mut self, now: u64) {
+        self.current = None;
+        self.worker = None;
+        self.next = now.saturating_add(SECOND);
+    }
+}
+
+/// Bounded pressure windows and independent leases, sharing a monotonic request sequence.
+pub struct Controller {
+    primary: NodeIdentifier,
+    slots: [Slot; REPLICA_LIMIT],
     sequence: u64,
     rejected: Option<(RemoteAddress, u64)>,
 }
 impl Controller {
-    /// Select the primary by administrative pin, independently of its route.
+    /// Select the primary by administrative pin.
     #[must_use]
     pub fn new(primary: NodeIdentifier) -> Self {
         Self {
             primary,
-            window: Window::default(),
-            current: None,
-            next: 0,
-            last_sent: 0,
+            slots: Default::default(),
             sequence: 0,
             rejected: None,
         }
     }
-    /// Identity whose specific service pressure drives this controller.
+    /// Identity whose service pressure drives this controller.
     #[must_use]
     pub const fn primary(&self) -> NodeIdentifier {
         self.primary
     }
 
-    /// Consider only fresh, reachable catalog endpoints with resource headroom.
-    /// Keep a chosen host until its lease has elapsed to avoid overlapping retries.
+    /// Single-host compatibility when no replica directory is available.
     pub fn tick(
         &mut self,
         now: u64,
         primary: Option<&Provider>,
         hosts: impl Iterator<Item = Provider>,
     ) -> Option<Renewal> {
-        let hot = self.window.observe(
+        self.observe(now, primary, core::iter::empty());
+        self.schedule(now, 0, hosts)
+    }
+
+    /// Compute both windows using the exact worker generation returned by the broker.
+    fn observe(
+        &mut self,
+        now: u64,
+        primary: Option<&Provider>,
+        mut services: impl Iterator<Item = Provider>,
+    ) {
+        let [first, second] = &mut self.slots;
+        first.expire(now);
+        second.expire(now);
+        let hot = first.window.observe(
             now,
             primary.filter(|p| p.address.node_identifier() == self.primary),
         );
-        if self.current.is_some() && now.saturating_sub(self.last_sent) >= LEASE {
-            self.current = None;
-        }
-        if !hot || now < self.next {
+        let worker = first
+            .worker
+            .filter(|_| hot)
+            .and_then(|actor| services.find(|p| p.address == actor));
+        second.window.observe(now, worker.as_ref());
+    }
+
+    /// Renew each eligible host independently. A second host requires a
+    /// sustained backlog on the confirmed first worker as well as the primary.
+    pub fn plan(
+        &mut self,
+        now: u64,
+        primary: Option<&Provider>,
+        services: impl Iterator<Item = Provider>,
+        hosts: impl Iterator<Item = Provider> + Clone,
+    ) -> [Option<Renewal>; REPLICA_LIMIT] {
+        self.observe(now, primary, services);
+        [
+            self.schedule(now, 0, hosts.clone()),
+            self.schedule(now, 1, hosts),
+        ]
+    }
+
+    /// Look beyond the cheapest catalog only when another host is needed.
+    #[must_use]
+    pub fn needs_another_host(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|slot| slot.window.hot && slot.current.is_none())
+    }
+
+    fn schedule(
+        &mut self,
+        now: u64,
+        index: usize,
+        hosts: impl Iterator<Item = Provider>,
+    ) -> Option<Renewal> {
+        let slot = self.slots.get(index)?;
+        if !slot.window.hot || now < slot.next {
             return None;
         }
         let candidate = hosts
             .filter(|p| {
-                p.address.node_identifier() != self.primary
+                let node = p.address.node_identifier();
+                node != self.primary
+                    && !self.slots.iter().enumerate().any(|(i, other)| {
+                        i != index
+                            && other
+                                .current
+                                .is_some_and(|r| r.target.node_identifier() == node)
+                    })
                     && !self
                         .rejected
                         .is_some_and(|(target, until)| p.address == target && now < until)
                     && now.saturating_sub(p.received_at) < FRESH_FOR
-                    && self.current.is_none_or(|active| active.target == p.address)
+                    && slot.current.is_none_or(|active| active.target == p.address)
                     && p.sample
                         .is_some_and(|([cpu, memory, queue, slots, pool], inbox)| {
                             cpu < 98
@@ -126,31 +201,37 @@ impl Controller {
                         })
             })
             .min_by_key(|p| (p.score, p.address.node_identifier().to_wire_bytes()))?;
-        if self.current.is_none() {
+        let slot = self.slots.get_mut(index)?;
+        if slot.current.is_none() {
             self.sequence = self.sequence.checked_add(1)?;
-            self.current = Some(Renewal {
+            slot.current = Some(Renewal {
                 target: candidate.address,
                 number: self.sequence,
             });
         }
-        self.last_sent = now;
-        self.next = now.saturating_add(SECOND);
-        self.current
+        slot.last_sent = now;
+        slot.next = now.saturating_add(SECOND);
+        slot.current
     }
 
-    /// Back off a refusing catalog so another eligible host can serve the demand.
+    /// Record an authenticated success for the current allocation only.
+    pub fn confirmed(&mut self, request: Renewal, actor: foundation::address::LocalAddress) {
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.current == Some(request)) {
+            slot.worker
+                .get_or_insert(RemoteAddress::new(request.target.node_identifier(), actor));
+        }
+    }
+    /// Back off a refusing catalog without disrupting another lease.
     pub fn refused(&mut self, request: Renewal, now: u64) {
-        if self.current == Some(request) {
+        if self.slots.iter().any(|s| s.current == Some(request)) {
             self.rejected = Some((request.target, now.saturating_add(LEASE)));
             self.retired(request, now);
         }
     }
-
-    /// A retired generation cannot be renewed. Wait before a fresh allocation.
+    /// An old reply must never release a replacement.
     pub fn retired(&mut self, request: Renewal, now: u64) {
-        if self.current == Some(request) {
-            self.current = None;
-            self.next = now.saturating_add(SECOND);
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.current == Some(request)) {
+            slot.release(now);
         }
     }
 }

@@ -2,11 +2,11 @@
 //! Only the application can relay requests. Control stays on the parent link.
 use super::{
     BIND, ChildId, Children, LocalAddress, REGISTRY, ReceivedMessage, Restart, Tag, Tree, child,
-    discovery::APPLICATION, farewell, inbox, protocol, receive, restart, terminate_actor,
+    discovery::APPLICATION, farewell, inbox, protocol, restart, terminate_actor,
 };
 use super::{Name, discovery, monotonic_nanoseconds, require, scaling};
 use distribution::{
-    admission::Admission,
+    admission::Authority,
     scaling::{Action, Lease},
 };
 use foundation::{
@@ -51,7 +51,7 @@ fn split(bytes: &[u8]) -> Option<(RemoteAddress, &[u8])> {
 
 #[derive(Default)]
 pub(super) struct Supervisor {
-    policy: Admission,
+    policy: Authority,
     enabled: bool,
     replica: bool,
     lease: Lease,
@@ -78,6 +78,22 @@ fn respond(tree: &Tree, peer: RemoteAddress, id: u64, result: Result<LocalAddres
         id,
         &envelope(peer, wire::response(result)),
     );
+}
+
+fn grant(bytes: &[u8]) -> Option<(bool, NodeIdentifier, Option<NodeIdentifier>)> {
+    let (kind, body) = bytes.split_first()?;
+    let (pin, tail) = body.split_first_chunk()?;
+    let preferred = NodeIdentifier::from_wire_bytes(*pin).ok()?;
+    match (*kind, tail) {
+        (b'S', []) => Some((false, preferred, None)),
+        (b'V', []) => Some((true, preferred, None)),
+        (b'V', other) => Some((
+            true,
+            preferred,
+            Some(NodeIdentifier::from_wire_bytes(other.try_into().ok()?).ok()?),
+        )),
+        _ => None,
+    }
 }
 
 impl Supervisor {
@@ -147,14 +163,12 @@ impl Supervisor {
             if let Some(actor) = tree.child_address(CHILD) {
                 self.stop(actor);
             }
-        } else if let Some(pin) = bytes
-            .strip_prefix(b"S")
-            .or_else(|| bytes.strip_prefix(b"V"))
-            .and_then(|b| b.try_into().ok())
-            .and_then(|b| NodeIdentifier::from_wire_bytes(b).ok())
-        {
-            let replica = bytes.starts_with(b"V");
-            if (!self.enabled || self.replica == replica) && self.policy.grant(pin) {
+        } else if bytes == b"F" && self.replica {
+            if let Some(actor) = tree.child_address(CHILD) {
+                let _ = inbox::tell_actor(actor, scaling::FAULT, 0, &[]);
+            }
+        } else if let Some((replica, preferred, standby)) = grant(bytes) {
+            if (!self.enabled || self.replica == replica) && self.policy.grant(preferred, standby) {
                 self.replica = replica;
                 self.enabled = true;
                 self.publish(tree);
@@ -170,10 +184,13 @@ impl Supervisor {
         let result = Request::decode(bytes)
             .ok_or(Status::InvalidArgument)
             .and_then(|request| {
-                self.policy
-                    .admit(peer, request, tree.child_address(CHILD), || {
-                        tree.start_child(&mut Children, CHILD, Restart::Temporary)
-                    })
+                self.policy.admit(
+                    require(monotonic_nanoseconds()),
+                    peer,
+                    request,
+                    tree.child_address(CHILD),
+                    || tree.start_child(&mut Children, CHILD, Restart::Temporary),
+                )
             });
         match result {
             Err(error) => respond(tree, peer, id, Err(error)),
@@ -268,8 +285,16 @@ impl Supervisor {
 
 pub(super) fn worker(parent: LocalAddress, record: &mut [u8]) -> ! {
     let mut completed = 0u64;
+    let gateway = require(inbox::find_actor_by_name(protocol::SYSTEM_STEWARD.as_str()));
+    let mut workload = discovery::Workload::default();
     loop {
-        let input = receive(record);
+        let input = workload.receive(gateway, record);
+        if workload.handle(gateway, &input) {
+            continue;
+        }
+        if input.sender == parent && input.tag == scaling::FAULT {
+            super::fail();
+        }
         if input.sender == parent && input.tag == scaling::DRAIN {
             let _ = inbox::tell_actor(parent, scaling::DRAINED, completed, &[]);
             continue;

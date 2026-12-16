@@ -7,7 +7,7 @@ mod heap;
 mod lifecycle;
 mod pair;
 mod recovery;
-mod rpc;
+mod remote_procedure_call;
 mod supervision;
 mod validate;
 
@@ -22,9 +22,9 @@ pub fn run(assignment: &Assignment, record: &mut [u8]) {
         Scenario::Collector => flood::collector(assignment, record),
         Scenario::DeadLetter => flood::dead_letter(assignment),
         Scenario::FillVictim => flood::fill_victim(assignment),
-        Scenario::Server => rpc::server(assignment, record),
-        Scenario::Client => rpc::client(assignment, record),
-        Scenario::ClientCrash => rpc::client_crash(assignment),
+        Scenario::Server => remote_procedure_call::server(assignment, record),
+        Scenario::Client => remote_procedure_call::client(assignment, record),
+        Scenario::ClientCrash => remote_procedure_call::client_crash(assignment),
         Scenario::SelfCycle => validate::self_cycle(assignment),
         Scenario::SizeProbe => validate::size_probe(),
         Scenario::SystemCallFuzz => validate::system_call_fuzz(assignment),

@@ -54,6 +54,12 @@ pub(super) fn receipt(to: usize, body: &[u8], packet: &[u8]) -> Option<[u8; 50]>
         *kind = operation;
         subject.copy_from_slice(&u64::from(station).to_le_bytes());
         number.copy_from_slice(payload.get(..8)?);
+    } else if let Some(raft) = body
+        .get(20..)
+        .and_then(|data| data.strip_prefix(crate::raft::MAGIC))
+    {
+        *kind = 255;
+        number.copy_from_slice(raft.get(..8)?);
     } else {
         subject.copy_from_slice(body.get(40..48)?);
         number.copy_from_slice(body.get(48..56)?);
@@ -197,8 +203,7 @@ impl Mesh {
         } else {
             keys.len() / 33
         };
-        if (sparse && count < 4)
-            || epoch == 0
+        if epoch == 0
             || entropy == [0; 32]
             || !(MINIMUM..=COUNT).contains(&count)
             || (!sparse && keys.len() % 33 != 0)

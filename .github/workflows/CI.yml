@@ -111,6 +111,9 @@ jobs:
           - placement
           - remote-spawn
           - autoscale
+          - replicas
+          - failover
+          - raft
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
