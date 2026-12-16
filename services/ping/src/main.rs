@@ -23,7 +23,7 @@ use strand::{
     mailbox::Selector,
 };
 
-const INTERVAL_NANOSECONDS: u64 = 1_000_000_000;
+const INTERVAL_NANOSECONDS: u64 = 2_500_000_000;
 const STRAND_LIMIT: usize = 2;
 const OUTBOX_CAPACITY: usize = 8;
 const STRAND_POLL_BUDGET: usize = 64;
@@ -82,22 +82,27 @@ fn run_ping(genesis_actor: LocalAddress, record_buffer: &mut [u8]) -> ! {
         outbox_limit: OUTBOX_CAPACITY,
     });
 
-    let _ping_strand = require(executor.spawn(StrandOptions::default(), move |context| async move {
-        let mut sequence_number = 1_u64;
-        loop {
-            context
-                .send_to_actor(genesis_actor, None, PING, &sequence_number.to_le_bytes())
-                .map_err(|_| Failure { code: 1 })?;
-            context.sleep(INTERVAL_NANOSECONDS).await;
-            sequence_number = sequence_number.wrapping_add(1);
-        }
-    }));
+    let _ping_strand = require(executor.spawn(
+        StrandOptions::default(),
+        move |context| async move {
+            let mut sequence_number = 1_u64;
+            loop {
+                context
+                    .send_to_actor(genesis_actor, None, PING, &sequence_number.to_le_bytes())
+                    .map_err(|_| Failure { code: 1 })?;
+                context.sleep(INTERVAL_NANOSECONDS).await;
+                sequence_number = sequence_number.wrapping_add(1);
+            }
+        },
+    ));
 
-    let pong_strand = require(executor.spawn(StrandOptions::default(), |context| async move {
-        loop {
-            let _pong_message = context.receive(Selector::tagged(PONG)).await;
-        }
-    }));
+    let pong_strand = require(
+        executor.spawn(StrandOptions::default(), |context| async move {
+            loop {
+                let _pong_message = context.receive(Selector::tagged(PONG)).await;
+            }
+        }),
+    );
 
     let pong_selector = MessageSelector {
         sender: Some(genesis_actor),
