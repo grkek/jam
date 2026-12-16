@@ -4,6 +4,12 @@ use crate::memory::address_translation::physical_to_virtual;
 use core::fmt;
 use foundation::userland::DISCOVERY_LINK;
 
+const BUFFER: usize = if cfg!(feature = "swim") {
+    foundation::userland::PROVISIONING_LIMIT
+} else {
+    256
+};
+
 struct Hex<'a>(&'a [u8]);
 impl fmt::Display for Hex<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -21,8 +27,7 @@ pub(super) fn transmit(kind: u64, bytes: &[u8]) {
 #[cfg(feature = "ethernet")]
 fn valid_configuration(length: usize) -> bool {
     if cfg!(feature = "swim") {
-        // Boot epoch, station index, root seed and three through six hybrid pins.
-        matches!(length, 136 | 169 | 202 | 235)
+        length == 42 || ((140..=BUFFER).contains(&length) && (length - 41) % 33 == 0)
     } else if cfg!(feature = "remote") {
         length == 225
     } else {
@@ -33,7 +38,8 @@ fn valid_configuration(length: usize) -> bool {
 pub(super) struct Receiver {
     #[cfg(feature = "ethernet")]
     provisioned: bool,
-    bytes: [u8; 256],
+    bytes: [u8; BUFFER],
+    high: Option<u8>,
     used: usize,
     length: usize,
 }
@@ -43,7 +49,8 @@ impl Receiver {
         Self {
             #[cfg(feature = "ethernet")]
             provisioned: false,
-            bytes: [0; 256],
+            bytes: [0; BUFFER],
+            high: None,
             used: 0,
             length: 0,
         }
@@ -62,7 +69,18 @@ impl Receiver {
                 break;
             };
             if self.length == 0 {
-                self.length = usize::from(byte);
+                self.length = if cfg!(feature = "swim") {
+                    let Some(high) = self.high.take() else {
+                        self.high = Some(byte);
+                        continue;
+                    };
+                    usize::from(u16::from_be_bytes([high, byte]))
+                } else {
+                    usize::from(byte)
+                };
+                if self.length == 0 || self.length > BUFFER {
+                    stop("invalid launch record length");
+                }
                 continue;
             }
             let Some(slot) = self.bytes.get_mut(self.used) else {
@@ -85,6 +103,8 @@ impl Receiver {
                         [b'R', ..] if frame.len() == 6 => 21,
                         [b'K', ..] if frame.len() == 6 => 26,
                         b"G" => 24,
+                        [b'P', 0 | 1] => 29,
+                        [b'A', ..] if frame.len() == 35 => 27,
                         _ => stop("invalid membership control"),
                     }
                 } else {

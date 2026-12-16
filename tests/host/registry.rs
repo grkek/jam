@@ -180,3 +180,37 @@ fn full_directory_recovers_space_without_leaking_watches() {
         .unwrap();
     assert_eq!(actors.watches, [OLD, NEW]);
 }
+
+#[test]
+fn only_live_public_aliases_consume_the_export_budget() {
+    let mut directory = Directory::default();
+    let mut actors = Actors::default();
+    directory
+        .update(&mut actors, OWNER, OWNER, KEY, OLD, true)
+        .unwrap();
+    assert_eq!(directory.public_bindings(&actors).count(), 0);
+    for index in 0..foundation::userland::EXPORT_LIMIT {
+        let name = format!("Peer.Service{index}");
+        directory
+            .update(&mut actors, OWNER, OWNER, name.as_bytes(), OLD, true)
+            .unwrap();
+    }
+    assert_eq!(
+        directory.update(&mut actors, OWNER, OWNER, b"Peer.Full", OLD, true),
+        Err(Status::BudgetExhausted)
+    );
+    assert_eq!(
+        directory.public_bindings(&actors).count(),
+        foundation::userland::EXPORT_LIMIT
+    );
+    actors.dead = Some(OLD);
+    assert_eq!(directory.public_bindings(&actors).count(), 0);
+    directory
+        .update(&mut actors, OWNER, OWNER, b"Peer.Service0", NEW, true)
+        .unwrap();
+    directory.forget(OLD);
+    assert_eq!(
+        directory.public_bindings(&actors).collect::<Vec<_>>(),
+        [(parse(b"Peer.Service0").unwrap(), NEW)]
+    );
+}

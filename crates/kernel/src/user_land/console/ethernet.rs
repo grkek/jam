@@ -54,6 +54,15 @@ impl Network {
         self.announced = true;
     }
 
+    #[cfg(feature = "swim")]
+    pub(super) fn beacon(&mut self, payload: &[u8]) {
+        let mut bytes = [0; MAX_FRAME];
+        if let Some(frame) = broadcast(self.interface.mac(), payload, &mut bytes) {
+            let _ = self.interface.send(frame);
+        }
+    }
+
+    #[cfg(not(feature = "swim"))]
     pub(super) fn announce(&mut self, payload: &[u8]) {
         let mut bytes = [0; MAX_FRAME];
         let frame = broadcast(self.interface.mac(), payload, &mut bytes)
@@ -104,10 +113,22 @@ impl Network {
         let delivery = virtio_network::discovery_payload(local, frame).map(|payload| (0, payload));
         #[cfg(feature = "swim")]
         let delivery = match frame.get(6..12) {
-            Some([0x52, 0x54, 0, 0x4a, 0x41, station @ 1..=6]) => {
+            Some([0x52, 0x54, 0, 0x4a, 0x41, station])
+                if *station != 0
+                    && usize::from(*station) <= foundation::userland::STATION_LIMIT =>
+            {
                 let peer = [0x52, 0x54, 0, 0x4a, 0x41, *station];
                 virtio_network::directed_payload(local, peer, frame)
-                    .map(|payload| (10 + u64::from(*station), payload))
+                    .or_else(|| {
+                        virtio_network::discovery_payload(local, frame)
+                            .filter(|p| p.len() == 46 && p.starts_with(b"JAM-LINK"))
+                    })
+                    .map(|payload| {
+                        (
+                            foundation::userland::STATION_BASE + u64::from(*station),
+                            payload,
+                        )
+                    })
             }
             _ => None,
         };

@@ -24,6 +24,10 @@ pub enum Purpose {
     Message = 2,
     /// Encrypted SWIM probe, gossip or routed message.
     Membership = 3,
+    /// Authenticated hop carrying an opaque end-to-end record or handshake.
+    Transit = 4,
+    /// Link-state advertisement or measured one-hop acknowledgement.
+    Routing = 5,
 }
 
 struct Direction {

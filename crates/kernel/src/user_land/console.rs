@@ -127,6 +127,12 @@ extern "C" fn supervise() -> ! {
                 let (frame, _) = record.split_at(*length);
                 #[cfg(feature = "ethernet")]
                 if metadata.correlation == 1 {
+                    #[cfg(feature = "swim")]
+                    {
+                        network.beacon(frame);
+                        continue;
+                    }
+                    #[cfg(not(feature = "swim"))]
                     network.announce(frame);
                 }
                 #[cfg(feature = "remote")]
@@ -140,9 +146,15 @@ extern "C" fn supervise() -> ! {
                     continue;
                 }
                 #[cfg(feature = "swim")]
-                if let Ok(station @ 1..=6) = u8::try_from(metadata.correlation.saturating_sub(10)) {
-                    network.probe(station, frame);
-                    continue;
+                if let Ok(station) = u8::try_from(
+                    metadata
+                        .correlation
+                        .saturating_sub(foundation::userland::STATION_BASE),
+                ) {
+                    if station > 0 && usize::from(station) <= foundation::userland::STATION_LIMIT {
+                        network.probe(station, frame);
+                        continue;
+                    }
                 }
                 link::transmit(metadata.correlation, frame);
             }

@@ -1,4 +1,6 @@
 //! Pairwise hybrid sessions for the bounded QEMU membership drill.
+mod graph;
+pub mod network;
 use super::{
     COUNT, EMPTY, Entry, Incoming, LIMIT, Link, MINIMUM, Membership, NodeIdentifier, Purpose, State,
 };
@@ -6,6 +8,7 @@ use crate::{
     identity::Identity,
     session::{CONFIGURATION_BYTES, Handshake, Session},
 };
+use alloc::vec::Vec;
 use foundation::node_identifier::IdentityScheme;
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256, Sha384};
@@ -46,7 +49,7 @@ pub(super) fn receipt(to: usize, body: &[u8], packet: &[u8]) -> Option<[u8; 50]>
     digest.copy_from_slice(&fingerprint(packet));
     let (kind, rest) = fields.split_first_mut()?;
     let (subject, number) = rest.split_at_mut(8);
-    if let Some(control) = body.strip_prefix(b"SWM\x02") {
+    if let Some(control) = body.strip_prefix(b"SWM\x03") {
         let (&[operation, station], payload) = control.split_first_chunk::<2>()?;
         *kind = operation;
         subject.copy_from_slice(&u64::from(station).to_le_bytes());
@@ -87,11 +90,11 @@ impl Membership {
 const RETRY: u64 = 600_000_000;
 const MAX_RETRIES: u8 = 40;
 struct Attempt {
-    exchange: Option<Handshake>,
+    exchange: Vec<Handshake>,
     initiator: bool,
     expected: u8,
     previous: Option<[u8; 32]>,
-    cached: [u8; LIMIT],
+    cached: Vec<u8>,
     size: usize,
     retry_at: u64,
     remaining: u8,
@@ -100,10 +103,17 @@ struct Attempt {
 impl Attempt {
     fn new(config: &[u8]) -> Option<Self> {
         let exchange = Handshake::new(config)?;
-        let mut cached = [0; LIMIT];
-        let size = exchange.start(&mut cached).map_or(0, <[u8]>::len);
+        let mut cached = super::table(LIMIT, || 0)?;
+        let size = exchange
+            .start(cached.as_mut_slice().try_into().ok()?)
+            .map_or(0, <[u8]>::len);
         Some(Self {
-            exchange: Some(exchange),
+            exchange: {
+                let mut active = Vec::new();
+                active.try_reserve_exact(1).ok()?;
+                active.push(exchange);
+                active
+            },
             initiator: size != 0,
             expected: 0,
             previous: None,
@@ -114,7 +124,7 @@ impl Attempt {
         })
     }
     fn retry(&mut self, now: u64) -> Option<&[u8]> {
-        if !self.initiator || self.exchange.is_none() || self.remaining == 0 || now < self.retry_at
+        if !self.initiator || self.exchange.is_empty() || self.remaining == 0 || now < self.retry_at
         {
             return None;
         }
@@ -134,14 +144,17 @@ impl Attempt {
         {
             return None;
         }
-        let (size, session) = self.exchange.as_mut()?.advance(packet, &mut self.cached)?;
+        let (size, session) = self
+            .exchange
+            .first_mut()?
+            .advance(packet, self.cached.as_mut_slice().try_into().ok()?)?;
         self.size = size;
         self.expected += 1;
         self.previous = Some(digest);
         self.remaining = MAX_RETRIES;
         self.retry_at = now.saturating_add(RETRY);
         if session.is_some() {
-            self.exchange = None;
+            self.exchange = Vec::new();
         }
         Some((size, session))
     }
@@ -151,33 +164,52 @@ impl Attempt {
 pub struct Mesh {
     seeds: Zeroizing<[u8; 64]>,
     entropy: Zeroizing<[u8; 32]>,
-    pins: [Option<NodeIdentifier>; COUNT],
-    attempts: [Option<Attempt>; COUNT],
+    graph: Option<graph::Graph>,
+    pins: Vec<Option<NodeIdentifier>>,
+    own: usize,
+    clock: u64,
+    attempts: Vec<Option<Attempt>>,
     epoch: u32,
     cursor: usize,
-    renewals: [u32; COUNT],
+    renewals: Vec<u32>,
 }
 
 impl Mesh {
     /// Parse the private launch record and bind every exchange to its ordered pin.
     #[must_use]
-    #[allow(clippy::large_stack_arrays)] // The System Steward has a dedicated stack for the six slots.
     pub fn boot(config: &[u8], entropy: [u8; 32]) -> Option<(Self, Membership)> {
+        let (&mode, config) = config.strip_prefix(b"JM\x03")?.split_first()?;
+        let sparse = match mode {
+            0 => false,
+            2 => true,
+            _ => return None,
+        };
         let (epoch, rest) = config.split_first_chunk()?;
         let epoch = u32::from_le_bytes(*epoch);
         let (&station, rest) = rest.split_first()?;
         let own = usize::from(station);
         let (root, keys) = rest.split_first_chunk()?;
-        let count = keys.len() / 33;
-        if epoch == 0
+        let count = if sparse {
+            let [size] = keys else {
+                return None;
+            };
+            usize::from(*size)
+        } else {
+            keys.len() / 33
+        };
+        if (sparse && count < 4)
+            || epoch == 0
             || entropy == [0; 32]
             || !(MINIMUM..=COUNT).contains(&count)
-            || keys.len() % 33 != 0
+            || (!sparse && keys.len() % 33 != 0)
             || own >= count
         {
             return None;
         }
-        let mut pins = [None; COUNT];
+        let mut pins = super::table(count, || None)?;
+        if sparse {
+            *pins.get_mut(own)? = Some(station_pin(root)?);
+        }
         for (index, key) in keys.chunks_exact(33).enumerate() {
             let pin = NodeIdentifier::from_wire_bytes(key.try_into().ok()?).ok()?;
             if pin.scheme() != IdentityScheme::Ed25519MlDsa65Sha256 || pins.contains(&Some(pin)) {
@@ -188,32 +220,68 @@ impl Mesh {
         if *pins.get(own)? != Some(station_pin(root)?) {
             return None;
         }
-        let mut entries = [EMPTY; COUNT];
+        let mut entries = super::table(count, || EMPTY)?;
         *entries.get_mut(own)? = Entry {
             version: (u64::from(epoch) << 32) | 1,
             state: State::Alive,
         };
         let random = u64::from_le_bytes(*fingerprint(&entropy).first_chunk()?);
-        let membership = Membership::assemble(own, count, random, [const { None }; COUNT], entries);
+        let mut membership =
+            Membership::assemble(own, count, random, super::table(count, || None)?, entries)?;
+        membership.routed = sparse;
         let mut mesh = Self {
             seeds: signing_seeds(root)?,
             entropy: Zeroizing::new(entropy),
+            graph: if sparse {
+                Some(graph::Graph::new(own, count)?)
+            } else {
+                None
+            },
+            own,
+            clock: 0,
             pins,
-            attempts: [const { None }; COUNT],
+            attempts: super::table(count, || None)?,
             epoch,
             cursor: 0,
-            renewals: [0; COUNT],
+            renewals: super::table(count, || 0)?,
         };
         for index in 0..count {
-            if index != own {
+            if index != own && !sparse && mesh.has_room() {
                 mesh.begin(index, epoch, 0)?;
             }
         }
         Some((mesh, membership))
     }
 
+    // Limit simultaneous lattice workspaces even when all peers join together.
+    fn has_room(&self) -> bool {
+        self.attempts
+            .iter()
+            .flatten()
+            .filter(|a| !a.exchange.is_empty())
+            .count()
+            < 12
+    }
+
+    /// Admit a new identity from the trusted management channel only.
+    pub fn admit(&mut self, index: usize, wire: &[u8]) -> Option<()> {
+        self.graph.as_ref()?;
+        let pin = NodeIdentifier::from_wire_bytes(wire.try_into().ok()?).ok()?;
+        if pin.scheme() != IdentityScheme::Ed25519MlDsa65Sha256
+            || self.pins.contains(&Some(pin))
+            || self.pins.get(index)?.is_some()
+        {
+            return None;
+        }
+        *self.pins.get_mut(index)? = Some(pin);
+        Some(())
+    }
+
     #[inline(never)]
     fn begin(&mut self, index: usize, epoch: u32, generation: u32) -> Option<()> {
+        if !self.has_room() {
+            return None;
+        }
         let pin = self.pins.get(index)?.as_ref()?.to_wire_bytes();
         let mut config = Zeroizing::new([0; CONFIGURATION_BYTES]);
         let (identity, tail) = config.split_at_mut(64);
@@ -240,7 +308,7 @@ impl Mesh {
     pub fn renew(&mut self, membership: &Membership, index: usize, generation: u32) -> Option<()> {
         if membership.peer(index) != *self.pins.get(index)?
             || membership.peer(index).is_none()
-            || self.attempts.get(index)?.as_ref()?.exchange.is_some()
+            || !self.attempts.get(index)?.as_ref()?.exchange.is_empty()
             || generation <= *self.renewals.get(index)?
         {
             return None;
@@ -273,9 +341,16 @@ impl Mesh {
 
     /// Schedule one outbound offer or retransmission per timer turn.
     pub fn tick<'a>(&mut self, now: u64, out: &'a mut [u8; LIMIT]) -> Option<(usize, &'a [u8])> {
-        for _ in 0..COUNT {
+        if self.graph.is_none() && self.has_room() {
+            if let Some(i) = (0..self.attempts.len())
+                .find(|&i| i != self.own && self.attempts.get(i).is_some_and(Option::is_none))
+            {
+                self.begin(i, self.epoch, 0)?;
+            }
+        }
+        for _ in 0..self.attempts.len() {
             let index = self.cursor;
-            self.cursor = (self.cursor + 1) % COUNT;
+            self.cursor = (self.cursor + 1) % self.attempts.len();
             if let Some(packet) = self
                 .attempts
                 .get_mut(index)?

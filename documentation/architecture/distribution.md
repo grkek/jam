@@ -166,10 +166,14 @@ after a service generation changes.
 ## SWIM membership and named routing
 
 Run `cargo xtask swim --release --nodes 4` on a Unix host. The command
-defaults to three guests and accepts three through six. Each guest has
+defaults to three guests. The full-mesh minimum is three and the dynamic
+mesh minimum is four. The current upper bound of 122 slots follows from
+the 4,096-byte launch message, 41-byte header and 33-byte pins. This
+encoding limit is independent of available host CPU and memory. Each guest has
 two cores and runs the same virtual-board image. Only the SWIM System
-Steward receives 192 stack pages (768 KiB) for bounded per-peer handshakes
-and signature scratch space. Other SWIM actors keep 20 pages.
+Steward receives 192 stack pages (768 KiB) for signature scratch space.
+Peer tables and in-progress handshakes use the actor heap. Completed exchanges release their handshake
+storage and retain the last reply for retransmission. Other SWIM actors keep 20 pages.
 
 ### Joining and failure detection
 
@@ -180,10 +184,16 @@ The state file must be private (0600 in a 0700 directory). The existing
 file is reused. HKDF-SHA384 derives two signing seeds per station with
 the label `JAM/SWIM/identity/v1`. A given station now has a different
 scheme-2 identifier. Previously saved scheme-1 pins do not authorize it.
-Deleting the file resets all identities. Keep the roots private.
+Additional roots live in a separate private file named `stations.extra`.
+The original ten extra roots are preserved when extending this file.
+Both files share the directory lock. Keep both private and back them up
+together. Deleting the extension regenerates the additional identities.
 
-Each guest receives a little-endian u32 epoch, one-byte station index,
-its 32-byte root and three through six ordered 33-byte hybrid pins.
+SWIM serial input uses a big-endian u16 length. The first record contains
+`JM`, version 3, mode (0 for full mesh or 2 for dynamic routing), a little-endian
+u32 epoch, one-byte station index and its 32-byte root. Full mesh mode
+appends the ordered 33-byte pins. Dynamic mode appends a one-byte slot
+budget. Rebuild the launcher and guests together.
 The launcher can impersonate these identities and controls cluster
 admission. It never receives the SWIM session keys. Each guest obtains
 its own 32-byte boot seed via a modern VirtIO RNG device backed by QEMU's
@@ -192,7 +202,7 @@ the drill. This still trusts QEMU and the host. Each pair derives ephemeral
 inputs from the boot seed, local epoch, peer exchange epoch, renewal counter
 and peer pin. The scheduling PRNG is separate.
 
-Every pair runs the hybrid handshake described above. The initiator
+In full mesh mode every pair runs the hybrid handshake described above. The initiator
 retransmits the cached fragment after 600 ms with a limit of 40 timer
 sends per step. The responder can repeat its previous response to a
 byte-identical request, including the final one. Retransmission never
@@ -271,10 +281,16 @@ traffic around a broken direct link.
 
 ### Wire format and scope
 
-The encrypted probe body starts with `SWM`, version 2, operation, subject
-station and little-endian u64 probe number. It carries one pair of u64
-incarnation and one-byte state per configured station, followed by the
-sender's announcement and exports. An application body starts with `APP`,
+The encrypted probe body starts with `SWM`, version 3, operation, subject
+station and little-endian u64 probe number. A one-byte count precedes up
+to 16 records of station index, little-endian u64 incarnation and state.
+The sender budgets half the roster rounded up plus two records,
+clamped to the range 6 through 16.
+Each packet includes the sender and any known target state. Changed
+entries get priority for three sends. A rotating cursor reserves space
+for repair after losses. Unknown entries are omitted. Duplicate and
+out-of-range indices invalidate the packet before any merge. The sender's
+announcement and exports follow the records. An application body starts with `APP`,
 version 1, two little-endian u64 incarnations (sender then receiver)
 and the version-three application record described above. Both use the
 same per-direction replay counters and encrypted record purpose 3.
@@ -285,6 +301,117 @@ reboot and controls the private serial pipes. Arbitrary new keys,
 autonomous reboot on physical boards and application retransmission
 remain outside this drill.
 
+### Dynamic Ethernet routing
+
+The Unix QEMU switch creates a physical topology. Guests receive no list of
+links or routes. Try the following commands.
+
+```sh
+cargo xtask mesh --release --nodes 8
+cargo xtask mesh --release --nodes 17 --topology lanes --failures 2 --loss-every 23 --samples 4
+cargo xtask mesh --release --nodes 8 --topology 0-2,2-3,3-1,0-4,4-5,5-1,3-6,6-4,6-7,7-1
+cargo xtask mesh-benchmark
+```
+
+The default ring has two paths between stations 0 and 1. The lanes
+preset has three and needs at least five stations. Custom links are
+undirected, zero-based and comma-separated. Include all stations in a
+connected graph. Use `--failures 0` on a tree or when the active first
+link is a bridge. The switch cuts the final edge of the first successful
+reply at node 0 and, if requested, additional edges at node 0 in the
+same turn while preserving a path to node 1. The switch drops every
+Nth unicast when `--loss-every N` is enabled, including handshake traffic.
+
+#### Admission and discovery
+
+Mode 2 boots with a local root, station index, common experiment epoch
+and a slot budget. The launcher authorizes each additional identity using
+a private 35-byte record containing A, the slot and a 33-byte hybrid pin.
+A slot cannot be rebound. The test holds node 1 out until the initial
+physical neighbours have established their sessions. It then enrolls
+node 1 on the running guests. Admission and trust remain administrative.
+All guests in this mode share a numbering plan, epoch and slot budget.
+Rotating these or replacing an identity calls for a new experiment.
+
+Each guest broadcasts a 46-byte link beacon every 700 ms. It contains
+`JAM-LINK`, version 1, a little-endian epoch and the guest's public
+identifier. Beacons are public hints. A matching authorized pin can
+trigger a hybrid handshake. It takes an authenticated exchange and a
+measured response to install a link. A guest admits at most twelve
+in-progress handshakes. Completed exchanges release their lattice
+workspaces. Reply caches are allocated only for started exchanges.
+
+#### Routing and sessions
+
+Encrypted purpose 5 carries a timestamped routing advertisement or a
+one-hop acknowledgement. The sender includes its own row and rotates
+other rows separately for each peer within the Ethernet MTU. Each row
+has a one-byte origin, a little-endian u64 serial, a 64-bit service hint
+and one cost byte per budgeted slot. Duplicate origins, bad sizes and
+self-edges invalidate the update. A repeated serial cannot extend a
+lease. Learned rows expire after 12 seconds. Direct confirmations last
+at least 1.8 seconds, extended on dense links to allow three polling
+rounds. The graph stores one byte per potential directed edge plus
+linear per-peer metadata. Heap allocation is fallible and bounded by
+the actor's memory budget.
+
+Every 100 ms a guest computes shortest paths over reciprocal links.
+The cost is the larger of the two directions, each measured in 5 ms
+units of smoothed RTT plus one per hop. Only the latest timestamped
+probe supplies an RTT sample. The 350 ms advertisement interval is a
+minimum. A turn emits at most one control advertisement.
+
+In dynamic mode, a SWIM helper may have no session with the target.
+A timed-out probe gets up to three fresh transmissions before indirect
+probing. They reuse the logical probe number, each with a new encrypted
+record counter. Ambiguous RTT samples are excluded. This increases the
+time to suspect a missing peer and gives link repair time to converge.
+
+On a local directory miss a reachable service hint can trigger an
+end-to-end handshake through the relays. The first lookup can return
+`ActorNotFound` during establishment. The test client retries every
+700 ms. Hints can collide and confer no delivery rights. Exact export,
+peer identity, incarnation and a current route are required for a
+resolved address. The switch never requests an endpoint session.
+
+A relayed packet uses purpose 4 on each physical hop. Its 72-byte
+header holds `JN3`, version 2, the remaining budget, the hop count,
+and the source and destination hybrid identifiers. The counters sum
+to the slot budget. A relay decrements the remaining budget, increments
+the hop count and uses its local next hop. Immediate loops, invalid
+identifiers and exhausted budgets are dropped. The outer record adds
+32 bytes, leaving 1,396 bytes for the inner packet. The inner bytes are
+a session wake-up, handshake fragment or end-to-end encrypted purpose-3
+record. The destination authenticates the inner record independently.
+Lost actor data is never automatically replayed.
+
+The drill assumes cooperative authorized routers. Routing rows are
+authenticated hop by hop. An admitted router can misreport reachability,
+read routing hints and handshake metadata or drop traffic. End-to-end
+session keys remain at the endpoints. No Internet encapsulation, external
+trust service or Byzantine routing guarantee is provided.
+
+#### Measurements
+
+The QEMU drill measures host wall time to physical adjacency, the first
+echo and the first successful call after the cut. Node 0 reports the
+correlation, final relay, hop count and guest elapsed nanoseconds for
+each successful echo. The default five post-cut samples measure RTT
+and completed calls at the client's offered load. Choose 2 to 200 with
+`--samples`. Storage is the largest periodic guest report of detector,
+mesh and allocated table capacities. It excludes stack, allocator
+overhead, unsampled peaks and the rest of the OS.
+
+`cargo xtask mesh-benchmark` runs the release host implementation on
+8, 24, 48 and 100 encrypted stations. It advances routing in 25 ms
+steps until every pair has a path. Each case verifies 1,000 sequential
+1,024-byte deliveries using the real sessions and forwarding code,
+then simultaneously removes all but one path at station 0 and requires
+another successful delivery. Convergence and recovery use simulated
+time. Setup, delivery latency and throughput use the host clock and
+include test-harness copies. The benchmark bypasses the NIC, guest
+scheduler and actor IPC. These rates are specific to this harness.
+
 ### Scale test
 
 Run `cargo xtask swim-scale` for a separate release-mode simulation of 100
@@ -293,10 +420,10 @@ The test waits for convergence, isolates the sole Echo provider, checks
 unanimous expiry and name withdrawal on the other 99 stations, restores
 the link, then requires convergence at a newer incarnation and route recovery.
 It reports simulated durations, packet count, peak queued frames and
-the fixed size of each detector. The queue belongs to the test harness.
-No QEMU or persistent host keys are needed. The six-guest limit applies
-to the live launcher. Each probe still carries the full membership table,
-so the wire cost grows linearly with the station count.
+the detector size including heap tables. The queue belongs to the test
+harness.
+No QEMU or persistent host keys are needed. The simulation enforces a 400-byte payload limit
+for its single exported service.
 
 Run `cargo test -p kernel-host-tests --test swim` for deterministic
 membership, timing, reboot, routing and authentication tests.
@@ -340,3 +467,52 @@ counter handling. QEMU, the network and actor scheduling are excluded.
 
 Run `cargo test --manifest-path tools/xtask/Cargo.toml` for lost final
 response, tampering, replay, renewal and stale-epoch tests.
+
+## Phase 4 distributed registry
+
+In SWIM images, Genesis opts a service into distribution by binding a
+case-sensitive `Peer.` alias through the normal Registry protocol. This
+makes the target actor reachable by authenticated peers, so bind a
+dedicated actor if other handlers on the same actor must remain private.
+Registry checks the owner, actor generation and liveness, shares watches
+across aliases and refuses a ninth public binding. Other names stay local.
+
+Every 250 ms System Steward asks the current Registry for a complete
+snapshot. Only the current Registry can answer. The steward discards
+older responses and clears exports after two seconds without a fresh
+snapshot. An empty snapshot withdraws all bindings. The normal encrypted
+membership exchange carries these snapshots, including the publisher's
+incarnation. Relays can forward service hints but cannot issue bindings
+on behalf of another identity.
+
+In routed mode, a rotating refresh probes one authenticated endpoint at a
+time, targeting a two-second sweep with at least 25 ms between probes.
+These probes have independent numbers and leave the failure detector's
+pending probe intact. Each receiver expires exact bindings after 15 seconds
+without a direct authenticated directory update, even if the graph still
+reports a path. A missing path or an ineligible SWIM incarnation excludes
+a provider immediately upon detection.
+
+`tell_named_actor` keeps local priority. On a local miss the routed resolver
+chooses the lowest measured path cost among live exact matches. Equal
+costs break by hybrid node identifier. A cheaper or equal-cost hint can
+start another session while the current provider serves calls. The next
+lookup can then use the new provider. Callers holding an address must
+resolve again to switch. This is eventually consistent replica selection.
+It does not migrate actors, guarantee a global singleton, or replay a
+request whose outcome is unknown.
+
+### Five-guest acceptance test
+
+Run `cargo xtask registry --release`. The private launcher sends a
+two-byte placement control (`P` and a binary zero or one) to the provider.
+Genesis removes or installs the local alias. No client routing decision
+travels over this channel. The test requires two distinct correlated
+results per stage and checks the authenticated reply source and path.
+
+1. Reach node 1 over three links through nodes 3 and 4.
+2. Publish the same service on adjacent node 2 and observe selection.
+3. Unbind it on node 2 and observe fallback to node 1.
+4. Restore it, observe node 2 again, then disconnect its only link.
+5. Observe node 1, withdraw its binding and require `ActorNotFound`.
+6. Restore node 1 and observe fresh successful calls.

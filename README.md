@@ -41,7 +41,11 @@ cargo xtask recovery --release                   # verify supervised userland in
 cargo xtask recovery --release --board raspberry-pi-4
 cargo xtask discovery --release                  # verify VirtIO Ethernet discovery and capture both broadcasts
 cargo xtask remote --release                     # verify hybrid encrypted named messaging between QEMU guests
-cargo xtask swim --release --nodes 4             # encrypted membership and named routing, 3 to 6 guests
+cargo xtask swim --release --nodes 4             # encrypted membership and named routing, 3+ guests
+cargo xtask mesh --release --nodes 8             # discover neighbours and repair encrypted routes
+cargo xtask mesh --release --nodes 17 --topology lanes --failures 2 --loss-every 23
+cargo xtask registry --release                   # verify replica selection, withdrawal and failover
+cargo xtask mesh-benchmark                       # 8, 24, 48 and 100 encrypted stations on host
 cargo xtask swim-scale                           # deterministic 100-member signed simulation
 cargo xtask identity                             # verify ephemeral hybrid enrollment on the host
 cargo xtask crypto-benchmark                     # release-mode host handshake and record timings

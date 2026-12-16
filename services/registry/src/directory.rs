@@ -28,6 +28,17 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Name, Status> {
 }
 
 impl Directory {
+    pub(crate) fn public_bindings<'a>(
+        &'a self,
+        targets: &'a impl Targets,
+    ) -> impl Iterator<Item = (Name, LocalAddress)> + 'a {
+        self.bindings
+            .iter()
+            .flatten()
+            .copied()
+            .filter(move |(name, actor)| name.as_str().starts_with("Peer.") && targets.live(*actor))
+    }
+
     fn contains(&self, target: LocalAddress) -> bool {
         self.bindings
             .iter()
@@ -99,6 +110,11 @@ impl Directory {
             } else {
                 Err(Status::PermissionDenied)
             };
+        }
+        if name.as_str().starts_with("Peer.")
+            && self.public_bindings(targets).count() >= foundation::userland::EXPORT_LIMIT
+        {
+            return Err(Status::BudgetExhausted);
         }
         let needs_watch = !self.contains(target);
         let slot = self
