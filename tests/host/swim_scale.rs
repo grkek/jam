@@ -4,7 +4,7 @@ use distribution::{
     swim::{Cluster, State},
 };
 use foundation::{address::LocalAddress, name::Name};
-use std::{collections::VecDeque, mem::size_of};
+use std::collections::VecDeque;
 
 const N: usize = 100;
 type Node = Cluster<N>;
@@ -81,11 +81,11 @@ fn simulate() {
             }
             2 if complete && first[99].1 > 1 && nodes[0].resolve(b"Load.Echo").is_some() => {
                 steps.push(turn - since);
-                assert!(dropped > 0 && max_bytes <= LIMIT);
+                assert!(dropped > 0 && max_bytes <= 400);
                 println!(
                     "100 signed members converged, isolated one station, withdrew its route and recovered. Simulated join / expiry / recovery (ms) {:?}, {frames} frames, {dropped} dropped, {peak} queued at peak, {max_bytes} bytes largest payload, {} bytes per detector.",
                     steps.iter().map(|turn| turn * 50).collect::<Vec<_>>(),
-                    size_of::<Node>()
+                    nodes[0].resident_bytes()
                 );
                 return;
             }

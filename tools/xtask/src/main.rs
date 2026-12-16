@@ -131,6 +131,10 @@ struct Options {
     /// Exercise the three-guest failure detector.
     swim: bool,
     nodes: Option<usize>,
+    topology: Option<String>,
+    failures: Option<usize>,
+    samples: Option<usize>,
+    loss_every: Option<usize>,
     /// Run the standalone resident-population audit rather than the normal stress plan.
     residency: bool,
 }
@@ -184,6 +188,10 @@ fn parse_options(
         remote: false,
         swim: false,
         nodes: None,
+        topology: None,
+        failures: None,
+        samples: None,
+        loss_every: None,
         residency: false,
     };
     let mut remaining = arguments.iter();
@@ -195,6 +203,21 @@ fn parse_options(
                 options.stress = true;
                 options.residency = true;
             }
+            "--topology" => {
+                options.topology = Some(remaining.next().ok_or("missing topology")?.clone())
+            }
+            "--failures" | "--samples" | "--loss-every" if !benchmark => {
+                let n = remaining
+                    .next()
+                    .ok_or("missing mesh option")?
+                    .parse()
+                    .map_err(|_| "invalid mesh option")?;
+                match argument.as_str() {
+                    "--failures" => options.failures = Some(n),
+                    "--samples" => options.samples = Some(n),
+                    _ => options.loss_every = Some(n),
+                }
+            }
             "--nodes" => {
                 let n = remaining
                     .next()
@@ -202,7 +225,10 @@ fn parse_options(
                     .parse::<usize>()
                     .map_err(|_| "invalid node count")?;
                 if !(distribution::swim::MINIMUM..=distribution::swim::COUNT).contains(&n) {
-                    return Err("--nodes expects 3 through 6".into());
+                    return Err(format!(
+                        "--nodes expects 3 through {}",
+                        distribution::swim::COUNT
+                    ));
                 }
                 options.nodes = Some(n);
             }
@@ -638,6 +664,10 @@ fn check(root: &Path, options: &Options) -> Result<(), String> {
                 remote: false,
                 swim: false,
                 nodes: None,
+                topology: None,
+                failures: None,
+                samples: None,
+                loss_every: None,
                 residency,
             }
             .kernel_features(board)
@@ -673,11 +703,34 @@ fn execute() -> Result<(), String> {
         return Ok(());
     };
     let (mut options, settings) = parse_options(remaining, command == "benchmark")?;
-    if command != "swim" && options.nodes.is_some() {
-        return Err("--nodes requires swim".into());
+    if command != "mesh"
+        && (options.topology.is_some()
+            || options.loss_every.is_some()
+            || options.failures.is_some()
+            || options.samples.is_some())
+    {
+        return Err("mesh options require mesh".into());
+    }
+    if command != "swim" && command != "mesh" && options.nodes.is_some() {
+        return Err("--nodes requires swim or mesh".into());
     }
     let root = root_directory()?;
     match command.as_str() {
+        #[cfg(unix)]
+        "mesh-benchmark" if remaining.is_empty() || remaining == ["--release"] => run_checked(
+            Command::new(cargo_program()).current_dir(&root).args([
+                "test",
+                "--locked",
+                "--release",
+                "--manifest-path",
+                "tools/xtask/Cargo.toml",
+                "encrypted_topologies",
+                "--",
+                "--ignored",
+                "--nocapture",
+            ]),
+            "encrypted mesh benchmark",
+        ),
         "crypto-benchmark" if remaining.is_empty() || remaining == ["--release"] => run_checked(
             Command::new(cargo_program()).current_dir(&root).args([
                 "test",
@@ -715,18 +768,26 @@ fn execute() -> Result<(), String> {
                 "100-node membership simulation",
             )
         }
-        "swim" => {
+        "swim" | "mesh" | "registry" => {
+            if command == "registry" {
+                options.nodes = Some(5);
+                options.topology = Some("0-2,0-3,3-4,4-1".into());
+                options.failures = Some(0);
+            }
+            if command == "mesh" && options.nodes.unwrap_or(8) < 4 {
+                return Err("mesh needs at least four stations".into());
+            }
             if options.stress || options.board == Some(Board::RaspberryPi4) {
-                return Err("swim requires QEMU virt without stress or residency".into());
+                return Err("swim and mesh require QEMU virt without stress or residency".into());
             }
             options.swim = true;
             #[cfg(unix)]
             {
-                discovery::swim::run(&root, &options)
+                discovery::swim::run(&root, &options, command != "swim", command == "registry")
             }
             #[cfg(not(unix))]
             {
-                Err("swim requires a Unix host".into())
+                Err("swim and mesh require a Unix host".into())
             }
         }
         "remote" => {
@@ -789,8 +850,11 @@ fn print_usage() {
          test                  run host tests (--release supported)\n  \
          crypto-benchmark      measure hybrid sessions and encrypted records on the host\n  \
          identity              verify hybrid identity proofs on the host\n  \
+         registry              verify distributed binding, placement and failover on five guests\n  \
+         mesh-benchmark        measure encrypted routing on host graphs\n  \
+         mesh                  encrypted routing (--nodes N --topology ring|lanes|0-2,2-1,... --failures N --samples N --loss-every N)\n  \
          swim-scale            verify 100 signed members on a simulated link\n  \
-         swim                  verify membership and named routing (--nodes 3..6)\n  \
+         swim                  verify membership and named routing (--nodes N)\n  \
          remote                verify hybrid encrypted named messaging over Ethernet\n  \
          discovery             exchange Registry endpoints between two QEMU guests\n  \
          recovery              verify supervised recovery on QEMU\n  \

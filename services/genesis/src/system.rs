@@ -272,7 +272,25 @@ fn probe(tree: &Tree, sequence: u64) {
         child(tree, OBSERVATORY).to_packed(),
         ALIAS.as_str().as_bytes(),
     );
+    #[cfg(feature = "swim")]
+    send(
+        registry,
+        BIND,
+        child(tree, OBSERVATORY).to_packed(),
+        b"Peer.Statistics",
+    );
     send(registry, LOOKUP, sequence, OBSERVATORY_NAME);
+}
+
+#[cfg(feature = "swim")]
+fn place_echo(tree: &Tree, registry: LocalAddress, enabled: bool) {
+    let action = if enabled { BIND } else { protocol::UNBIND };
+    send(
+        registry,
+        action,
+        child(tree, discovery::APPLICATION).to_packed(),
+        discovery::SERVICE.as_str().as_bytes(),
+    );
 }
 
 fn genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
@@ -305,6 +323,11 @@ fn genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
             if message.correlation == protocol::OBSERVATORY {
                 send(observer, protocol::CRASH, 0, &[]);
             }
+            continue;
+        }
+        #[cfg(feature = "swim")]
+        if message.sender == parent && message.tag == discovery::PLACEMENT {
+            place_echo(&tree, registry, message.correlation == 1);
             continue;
         }
         if message.tag == LOOKUP && message.payload == protocol::REGISTRY_NAME.as_str().as_bytes() {
@@ -396,7 +419,29 @@ pub(super) fn run() -> ! {
         protocol::REGISTRY => {
             let mut registry = registry::Registry::default();
             loop {
-                registry.handle(parent, own, &receive(&mut record));
+                let request = receive(&mut record);
+                #[cfg(feature = "swim")]
+                if request.tag == discovery::PUBLIC_DIRECTORY {
+                    if inbox::find_actor_by_name(protocol::SYSTEM_STEWARD.as_str())
+                        == Ok(request.sender)
+                    {
+                        let mut exports = distribution::remote::Exports::default();
+                        for (name, actor) in registry.public_bindings() {
+                            check(exports.insert(name, actor).is_some());
+                        }
+                        let mut bytes = [0; distribution::remote::LIMIT];
+                        if let Some(snapshot) = exports.encode_bindings(&mut bytes) {
+                            let _ = inbox::tell_actor(
+                                request.sender,
+                                discovery::PUBLIC_DIRECTORY,
+                                request.correlation,
+                                snapshot,
+                            );
+                        }
+                    }
+                    continue;
+                }
+                registry.handle(parent, own, &request);
             }
         }
         protocol::OBSERVATORY => {

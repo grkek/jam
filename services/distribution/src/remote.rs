@@ -147,9 +147,17 @@ pub fn verify<'a>(
 
 /// A bounded directory carried inside the signed announcement.
 #[derive(Default, Clone, Copy)]
-pub struct Exports([Option<(Name, LocalAddress)>; 8]);
+pub struct Exports([Option<(Name, LocalAddress)>; foundation::userland::EXPORT_LIMIT]);
 
 impl Exports {
+    /// Local names used to build routing hints. A hint cannot authorize a binding.
+    #[cfg(feature = "secure-session")]
+    pub(crate) fn names(&self) -> impl Iterator<Item = &[u8]> {
+        self.0
+            .iter()
+            .flatten()
+            .map(|(name, _)| name.as_str().as_bytes())
+    }
     /// Publish only explicit services.
     pub fn insert(&mut self, name: Name, actor: LocalAddress) -> Option<()> {
         if name.is_unnamed() || self.lookup(name.as_str().as_bytes()).is_some() || !valid(actor) {
@@ -177,7 +185,14 @@ impl Exports {
         output
             .get_mut(..ANNOUNCEMENT_BYTES)?
             .copy_from_slice(&announcement.encode());
-        let mut offset = ANNOUNCEMENT_BYTES;
+        let size = self
+            .encode_bindings(output.get_mut(ANNOUNCEMENT_BYTES..)?)?
+            .len();
+        output.get(..ANNOUNCEMENT_BYTES + size)
+    }
+    /// Encode one complete snapshot for local Registry IPC or an announcement.
+    pub fn encode_bindings<'a>(&self, output: &'a mut [u8]) -> Option<&'a [u8]> {
+        let mut offset = 0;
         for (name, actor) in self.0.iter().flatten() {
             let key = name.as_str().as_bytes();
             for part in [
@@ -195,11 +210,16 @@ impl Exports {
     /// Require the announcement identity to match the authenticated signer.
     #[must_use]
     pub fn decode(input: &[u8], peer: NodeIdentifier) -> Option<(Announcement, Self)> {
-        let (head, mut rest) = input.split_at_checked(ANNOUNCEMENT_BYTES)?;
+        let (head, rest) = input.split_at_checked(ANNOUNCEMENT_BYTES)?;
         let announcement = Announcement::decode(head).ok()?;
         if announcement.node() != peer {
             return None;
         }
+        Some((announcement, Self::decode_bindings(rest)?))
+    }
+    /// Reject a malformed snapshot atomically, including duplicate keys.
+    #[must_use]
+    pub fn decode_bindings(mut rest: &[u8]) -> Option<Self> {
         let mut exports = Self::default();
         while let Some((&length, tail)) = rest.split_first() {
             let (name, tail) = tail.split_at_checked(usize::from(length))?;
@@ -210,7 +230,7 @@ impl Exports {
             )?;
             rest = tail;
         }
-        Some((announcement, exports))
+        Some(exports)
     }
 }
 

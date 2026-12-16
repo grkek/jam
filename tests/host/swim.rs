@@ -204,7 +204,7 @@ fn gossip_alone_never_publishes_another_peers_services() {
 
 #[test]
 fn provisioning_rejects_out_of_range_and_partial_pin_lists() {
-    for count in [0, 1, 2, 7] {
+    for count in [0, 1, 2, distribution::swim::COUNT as u8 + 1] {
         let mut bytes = vec![1; 48];
         for key in 1..=count {
             bytes.extend(public_key(&[key; 32]));

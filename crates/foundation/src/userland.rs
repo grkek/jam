@@ -57,5 +57,14 @@ pub const REMOTE_RESOLVED: Tag = Tag::new(0x4a41, 14);
 pub const OUTBOUND: Tag = Tag::new(0x4a41, 15);
 /// System Steward to recipient. The inner tag has no local authority.
 pub const INBOUND: Tag = Tag::new(0x4a41, 16);
+/// Maximum public aliases in an atomic discovery snapshot.
+pub const EXPORT_LIMIT: usize = 8;
 /// One application record fits in a signed Ethernet packet.
 pub const REMOTE_PAYLOAD_LIMIT: usize = 1024;
+
+/// QEMU drill capacity. Independent of the native node identifier space.
+pub const STATION_LIMIT: usize = (crate::messaging::MAXIMUM_PAYLOAD_BYTE_COUNT - 41) / 33;
+/// Peer datagram correlations live above all private launcher controls.
+pub const STATION_BASE: u64 = 256;
+/// Versioned private provisioning header, epoch, index, root and ordered pins.
+pub const PROVISIONING_LIMIT: usize = 41 + 33 * STATION_LIMIT;

@@ -1,6 +1,7 @@
 //! Transport-independent discovery of a peer's local Registry.
 //! Announcements identify candidates only. They do not prove key ownership.
 #![no_std]
+extern crate alloc;
 
 use foundation::{
     address::{Address, LocalAddress, RemoteAddress},

@@ -3,7 +3,8 @@
 mod identity;
 #[cfg(test)]
 mod mesh_tests;
-use super::{Board, Options, benchmark, build_board, decode, launch_network, write};
+mod native;
+use super::{Board, Options, benchmark, build_board, decode, launch_network};
 use distribution::swim::mesh::{fingerprint, station_pin};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -20,6 +21,24 @@ enum Event {
     Ethernet(Vec<u8>),
     Observed(Vec<u8>, [u8; 18]),
     Closed,
+}
+
+fn destination(frame: &[u8], source: usize, count: usize) -> Result<usize, String> {
+    if !(14..=1514).contains(&frame.len()) {
+        return Err("invalid Ethernet size".into());
+    }
+    let target = match frame[5] {
+        n if n > 0 && usize::from(n) <= count => usize::from(n - 1),
+        _ => return Err("invalid destination".into()),
+    };
+    if frame[..5] != [0x52, 0x54, 0, 0x4a, 0x41]
+        || frame[6..11] != frame[..5]
+        || usize::from(frame[11]) != source + 1
+        || frame[12..14] != [0x88, 0xb5]
+    {
+        return Err("invalid Ethernet header".into());
+    }
+    Ok(target)
 }
 
 fn listen(
@@ -57,6 +76,15 @@ fn listen(
     Ok(())
 }
 
+fn write(guest: &mut Child, bytes: &[u8]) -> Result<(), String> {
+    let input = guest.stdin.as_mut().ok_or("missing serial input")?;
+    let size = u16::try_from(bytes.len()).map_err(|e| e.to_string())?;
+    input
+        .write_all(&size.to_be_bytes())
+        .and_then(|()| input.write_all(bytes))
+        .map_err(|e| e.to_string())
+}
+
 struct Pins {
     keys: Vec<[u8; 33]>,
     connected: Vec<Vec<bool>>,
@@ -66,7 +94,8 @@ fn config(
     index: usize,
     keys: &[[u8; 33]],
 ) -> zeroize::Zeroizing<Vec<u8>> {
-    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(37 + 33 * keys.len()));
+    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(41 + 33 * keys.len()));
+    bytes.extend(b"JM\x03\x00");
     bytes.extend(identity.epoch.to_le_bytes());
     bytes.push(index as u8);
     bytes.extend(&identity.seeds[index * 32..index * 32 + 32]);
@@ -75,7 +104,7 @@ fn config(
     }
     bytes
 }
-fn provision(guests: &mut [Child]) -> Result<Pins, String> {
+fn provision(guests: &mut [Child], sparse: bool) -> Result<Pins, String> {
     let identity = identity::reserve()?;
     let count = guests.len();
     let mut keys = Vec::new();
@@ -91,8 +120,15 @@ fn provision(guests: &mut [Child]) -> Result<Pins, String> {
         keys.push(pin.to_wire_bytes());
     }
     for (index, guest) in guests.iter_mut().enumerate() {
-        write(guest, &config(&identity, index, &keys))?;
+        let mut bytes = config(&identity, index, &keys);
+        if sparse {
+            bytes[3] = 2;
+            bytes.truncate(41);
+            bytes.push(count as u8);
+        }
+        write(guest, &bytes)?;
     }
+    write(&mut guests[1], &[b'P', 1])?;
     Ok(Pins {
         keys,
         connected: vec![vec![false; count]; count],
@@ -120,6 +156,7 @@ fn reprovision(guests: &mut [Child], pins: &mut Pins) -> Result<u32, String> {
         }
     }
     write(&mut guests[1], &config(&identity, 1, &pins.keys))?;
+    write(&mut guests[1], &[b'P', 1])?;
     Ok(identity.epoch)
 }
 
@@ -280,7 +317,7 @@ fn exercise(
                     }
                     ready[source] = true;
                     if ready.iter().all(|done| *done) {
-                        pins = Some(provision(guests)?);
+                        pins = Some(provision(guests, false)?);
                     }
                 }
                 if let Some((_, hex)) = line.split_once("Discovery frame 25 ") {
@@ -501,17 +538,7 @@ fn exercise(
                 if pins.is_none() {
                     return Err("traffic before provisioning".into());
                 }
-                let target = match frame[5] {
-                    n if n > 0 && usize::from(n) <= count => usize::from(n - 1),
-                    _ => return Err("invalid destination".into()),
-                };
-                if frame[..5] != [0x52, 0x54, 0, 0x4a, 0x41]
-                    || frame[6..11] != frame[..5]
-                    || usize::from(frame[11]) != source + 1
-                    || frame[12..14] != [0x88, 0xb5]
-                {
-                    return Err("invalid Ethernet header".into());
-                }
+                let target = destination(&frame, source, count)?;
                 if phase == Phase::Restarting && target == 1 {
                     continue;
                 }
@@ -577,7 +604,17 @@ fn exercise(
     }
 }
 
-pub(crate) fn run(root: &Path, options: &Options) -> Result<(), String> {
+pub(crate) fn run(
+    root: &Path,
+    options: &Options,
+    sparse: bool,
+    registry: bool,
+) -> Result<(), String> {
+    let graph = if sparse {
+        Some(native::Topology::new(options)?)
+    } else {
+        None
+    };
     let output = build_board(root, Board::Virtual, options)?;
     let mut guests = Vec::new();
     let mut ports = Vec::new();
@@ -588,12 +625,16 @@ pub(crate) fn run(root: &Path, options: &Options) -> Result<(), String> {
         sender,
     };
     let result = (|| {
-        for index in 0..options.nodes.unwrap_or(3) {
+        for index in 0..options.nodes.unwrap_or(if sparse { 8 } else { 3 }) {
             let (guest, port) = network.start(index, index)?;
             guests.push(guest);
             ports.push(port);
         }
-        exercise(&network, &mut guests, &mut ports, &events)
+        if let Some(topology) = graph {
+            native::exercise(&mut guests, &mut ports, &events, topology, registry)
+        } else {
+            exercise(&network, &mut guests, &mut ports, &events)
+        }
     })();
     let mut cleanup = Ok(());
     for guest in &mut guests {

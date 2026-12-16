@@ -5,13 +5,14 @@ use crate::{
     Announcement,
     remote::{Channel, Exports, LIMIT, public_key},
 };
+use alloc::vec::Vec;
 use foundation::{
     address::{LocalAddress, RemoteAddress},
     node_identifier::NodeIdentifier,
 };
 
 /// Maximum number of pinned stations, including the local one.
-pub const COUNT: usize = 6;
+pub const COUNT: usize = foundation::userland::STATION_LIMIT;
 /// At least one indirect helper is required.
 pub const MINIMUM: usize = 3;
 /// A verified inbound frame is either an application message or a probe reply to send.
@@ -22,6 +23,7 @@ pub enum Incoming<'a, 'b> {
     Reply(usize, &'b [u8]),
 }
 
+const GOSSIP_LIMIT: usize = 16;
 const PERIOD: u64 = 900_000_000;
 const DIRECT: u64 = 250_000_000;
 const INDIRECT: u64 = 550_000_000;
@@ -109,6 +111,7 @@ const EMPTY: Entry = Entry {
 struct Probe {
     started: u64,
     paused: bool,
+    retries: u8,
     target: usize,
     number: u64,
     deadline: u64,
@@ -155,31 +158,54 @@ impl Link {
 /// Holds pin-bound channels, membership, and at most one outstanding probe.
 pub type Membership = Cluster<COUNT>;
 
-/// The guest uses six slots. The host can exercise the same code with a larger bound.
+/// Allocate peer tables according to the trusted roster, up to the configured bound.
 pub struct Cluster<const N: usize> {
     statistics: Statistics,
     leaving: Option<usize>,
     last_tick: Option<u64>,
-    boots: [u32; N],
+    boots: Vec<u32>,
     own: usize,
     count: usize,
     random: u64,
-    order: [usize; N],
+    order: Vec<usize>,
     cursor: usize,
+    repair: usize,
+    repeats: Vec<u8>,
     local: Option<(LocalAddress, Exports)>,
-    directories: [Option<(u64, Exports)>; N],
-    links: [Option<Link>; N],
+    directories: Vec<Option<(u64, Exports, u64)>>,
+    links: Vec<Option<Link>>,
     #[cfg(feature = "secure-session")]
     receipt: Option<[u8; 50]>,
-    entries: [Entry; N],
-    expiry: [u64; N],
+    entries: Vec<Entry>,
+    expiry: Vec<u64>,
     pending: Option<Probe>,
     next: u64,
     number: u64,
     indirect_successes: u64,
+    routed: bool,
+}
+
+fn table<T>(count: usize, create: impl FnMut() -> T) -> Option<Vec<T>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(count).ok()?;
+    values.resize_with(count, create);
+    Some(values)
 }
 
 impl<const N: usize> Cluster<N> {
+    /// Allocated detector bytes, excluding the launcher's simulated link.
+    #[must_use]
+    pub fn resident_bytes(&self) -> usize {
+        core::mem::size_of::<Self>()
+            + self.boots.capacity() * size_of::<u32>()
+            + self.order.capacity() * size_of::<usize>()
+            + self.repeats.capacity()
+            + self.expiry.capacity() * size_of::<u64>()
+            + self.entries.capacity() * core::mem::size_of::<Entry>()
+            + self.links.capacity() * core::mem::size_of::<Option<Link>>()
+            + self.directories.capacity() * core::mem::size_of::<Option<(u64, Exports, u64)>>()
+    }
+
     /// Provision from the local signing seed, boot session and ordered pins.
     #[must_use]
     pub fn new(config: &[u8]) -> Option<Self> {
@@ -188,7 +214,7 @@ impl<const N: usize> Cluster<N> {
     /// Bind a persistent boot number to the upper half of the incarnation.
     #[must_use]
     pub fn boot(config: &[u8], boot: u32) -> Option<Self> {
-        if N > 100 {
+        if N > usize::from(u8::MAX) {
             return None;
         }
         let (seed, rest) = config.split_first_chunk::<32>()?;
@@ -199,8 +225,8 @@ impl<const N: usize> Cluster<N> {
         }
         let key = public_key(seed);
         let own = keys.chunks_exact(32).position(|pin| pin == key)?;
-        let mut links = [const { None }; N];
-        let mut entries = [EMPTY; N];
+        let mut links = table(count, || None)?;
+        let mut entries = table(count, || EMPTY)?;
         for (index, pin) in keys.chunks_exact(32).enumerate() {
             if keys
                 .chunks_exact(32)
@@ -225,37 +251,40 @@ impl<const N: usize> Cluster<N> {
         // The session is fresh per launch. This PRNG is for scheduling only.
         let random =
             u64::from_le_bytes(*session.first_chunk()?) ^ u64::from_le_bytes(*key.first_chunk()?);
-        Some(Self::assemble(own, count, random, links, entries))
+        Self::assemble(own, count, random, links, entries)
     }
     fn assemble(
         own: usize,
         count: usize,
         random: u64,
-        links: [Option<Link>; N],
-        entries: [Entry; N],
-    ) -> Self {
-        Self {
+        links: Vec<Option<Link>>,
+        entries: Vec<Entry>,
+    ) -> Option<Self> {
+        Some(Self {
             #[cfg(feature = "secure-session")]
             receipt: None,
             own,
             statistics: Statistics::default(),
             leaving: None,
             last_tick: None,
-            boots: [0; N],
+            boots: table(count, || 0)?,
             count,
             random: random.max(1),
-            order: [0; N],
+            order: table(count, || 0)?,
             cursor: count,
+            repair: own,
+            repeats: table(count, || 0)?,
             local: None,
-            directories: [None; N],
+            directories: table(count, || None)?,
             links,
             entries,
-            expiry: [0; N],
+            expiry: table(count, || 0)?,
             pending: None,
             next: 0,
             number: 0,
             indirect_successes: 0,
-        }
+            routed: false,
+        })
     }
     /// Read the bounded detector state.
     #[must_use]
@@ -323,7 +352,7 @@ impl<const N: usize> Cluster<N> {
             return None;
         }
         let entry = self.entries.get(index)?;
-        let (version, _) = self.directories.get(index)?.as_ref()?;
+        let (version, _, _) = self.directories.get(index)?.as_ref()?;
         if entry.state != State::Alive || entry.version != *version {
             return None;
         }
@@ -386,6 +415,15 @@ impl<const N: usize> Cluster<N> {
         usize::try_from(self.random % u64::try_from(bound).ok()?).ok()
     }
     fn target(&mut self) -> Option<usize> {
+        for _ in 0..2 * self.count {
+            let index = self.next_peer()?;
+            if self.peer(index).is_some() {
+                return Some(index);
+            }
+        }
+        None
+    }
+    fn next_peer(&mut self) -> Option<usize> {
         if self.cursor >= self.count - 1 {
             for (slot, peer) in self
                 .order
@@ -408,7 +446,7 @@ impl<const N: usize> Cluster<N> {
         let start = self.choose(self.count)?;
         let candidates = (0..self.count)
             .map(|i| (i + start) % self.count)
-            .filter(|&i| i != self.own && i != target);
+            .filter(|&i| i != self.own && i != target && self.peer(i).is_some());
         candidates
             .clone()
             .find(|&i| self.entries.get(i).is_some_and(|e| e.state == State::Alive))
@@ -417,7 +455,11 @@ impl<const N: usize> Cluster<N> {
     /// State and incarnation in station order.
     #[must_use]
     pub fn view(&self) -> [(State, u64); N] {
-        self.entries.map(|entry| (entry.state, entry.version))
+        core::array::from_fn(|index| {
+            self.entries
+                .get(index)
+                .map_or((State::Unknown, 0), |entry| (entry.state, entry.version))
+        })
     }
     /// Count only matching relayed acknowledgements.
     #[must_use]
@@ -436,15 +478,62 @@ impl<const N: usize> Cluster<N> {
                 && incoming.version & 0xffff_ffff != 0xffff_ffff
             {
                 current.version = incoming.version.checked_add(1)?;
+                *self.repeats.get_mut(index)? = 3;
             }
         } else if incoming > *current
             && (current.state != State::Left || incoming.version >> 32 > current.version >> 32)
         {
             *current = incoming;
+            *self.repeats.get_mut(index)? = 3;
             *self.expiry.get_mut(index)? =
                 now.saturating_add(SUSPICION * (1 + self.statistics.health));
         }
         Some(())
+    }
+
+    // Always carry the sender and any known target state (including accusations).
+    // Reserve two places for cyclic repair even during sustained churn.
+    fn gossip(&mut self, to: usize, out: &mut [u8]) -> Option<usize> {
+        let mut selected = [false; N];
+        *selected.get_mut(self.own)? = true;
+        *selected.get_mut(to)? = self.entries.get(to)?.state != State::Unknown;
+        let budget = (self.count.div_ceil(2) + 2).clamp(6, GOSSIP_LIMIT);
+        let mut remaining = budget - selected.iter().filter(|&&flag| flag).count();
+        for (flag, repeats) in selected.iter_mut().zip(self.repeats.iter()) {
+            if remaining > 2 && !*flag && *repeats > 0 {
+                *flag = true;
+                remaining -= 1;
+            }
+        }
+        for _ in 0..self.count {
+            if remaining == 0 {
+                break;
+            }
+            let index = self.repair;
+            self.repair = (index + 1) % self.count;
+            let flag = selected.get_mut(index)?;
+            if !*flag && self.entries.get(index)?.state != State::Unknown {
+                *flag = true;
+                remaining -= 1;
+            }
+        }
+        let (length, records) = out.split_first_mut()?;
+        *length = 0;
+        for (index, entry) in self.entries.iter().enumerate() {
+            if !*selected.get(index)? {
+                continue;
+            }
+            let offset = usize::from(*length) * 10;
+            let (station, record) = records.get_mut(offset..offset + 10)?.split_first_mut()?;
+            *station = u8::try_from(index).ok()?;
+            let (state, version) = record.split_last_mut()?;
+            version.copy_from_slice(&entry.version.to_le_bytes());
+            *state = entry.state as u8;
+            let repeats = self.repeats.get_mut(index)?;
+            *repeats = repeats.saturating_sub(1);
+            *length += 1;
+        }
+        Some(1 + usize::from(*length) * 10)
     }
 
     fn emit<'a>(
@@ -457,17 +546,12 @@ impl<const N: usize> Cluster<N> {
     ) -> Option<(usize, &'a [u8])> {
         let mut bytes = [0; LIMIT];
         let (magic, tail) = bytes.split_at_mut(4);
-        magic.copy_from_slice(b"SWM\x02");
+        magic.copy_from_slice(b"SWM\x03");
         let (fields, tail) = tail.split_at_mut(2);
         fields.copy_from_slice(&[kind, u8::try_from(subject).ok()?]);
         let (counter, gossip) = tail.split_at_mut(8);
         counter.copy_from_slice(&id.to_le_bytes());
-        for (record, entry) in gossip.chunks_exact_mut(9).zip(self.entries) {
-            let (version, state) = record.split_at_mut(8);
-            version.copy_from_slice(&entry.version.to_le_bytes());
-            state.copy_from_slice(&[entry.state as u8]);
-        }
-        let mut size = 14 + self.count * 9;
+        let mut size = 14 + self.gossip(to, gossip)?;
         if let Some((registry, exports)) = &self.local {
             let own = self.links.get(to)?.as_ref()?.own();
             let announcement =
@@ -475,6 +559,28 @@ impl<const N: usize> Cluster<N> {
             size += exports.encode(announcement, bytes.get_mut(size..)?)?.len();
         }
         self.protect(to, bytes.get(..size)?, out)
+    }
+
+    /// Refresh one established endpoint independently of failure detection.
+    /// The unique probe number cannot complete an outstanding SWIM probe.
+    #[cfg(feature = "secure-session")]
+    pub fn refresh_directory<'a>(
+        &mut self,
+        cursor: &mut usize,
+        out: &'a mut [u8; LIMIT],
+    ) -> Option<(usize, &'a [u8])> {
+        if self.leaving.is_some() || self.local.is_none() {
+            return None;
+        }
+        for _ in 0..self.count {
+            let target = *cursor % self.count;
+            *cursor = (target + 1) % self.count;
+            if self.peer(target).is_some() {
+                self.number = self.number.checked_add(1)?;
+                return self.emit(target, PING, target, self.number, out);
+            }
+        }
+        None
     }
 
     /// Advance timers. Return at most one authenticated datagram addressed to a station.
@@ -508,9 +614,15 @@ impl<const N: usize> Cluster<N> {
                 }
             }
         }
-        for (entry, deadline) in self.entries.iter_mut().zip(self.expiry) {
+        for ((entry, deadline), repeats) in self
+            .entries
+            .iter_mut()
+            .zip(self.expiry.iter().copied())
+            .zip(&mut self.repeats)
+        {
             if entry.state == State::Suspect && now >= deadline {
                 entry.state = State::Dead;
+                *repeats = 3;
             }
         }
         if let Some(mut probe) = self.pending.take() {
@@ -519,8 +631,22 @@ impl<const N: usize> Cluster<N> {
                 return None;
             }
             let target = probe.target;
-            if probe.helper.is_none() {
-                let helper = self.helper(target)?;
+            // A sparse helper may have no endpoint session to the subject.
+            // Retry the probe with a fresh record counter across link repair.
+            // An ambiguous acknowledgement must never update the RTT estimate.
+            if self.routed && probe.retries < 3 {
+                probe.retries += 1;
+                probe.deadline = now.saturating_add(self.statistics.timeout().max(700_000_000));
+                let number = probe.number;
+                self.pending = Some(probe);
+                return self.emit(target, PING, target, number, out);
+            }
+            if let Some(helper) = probe
+                .helper
+                .is_none()
+                .then(|| self.helper(target))
+                .flatten()
+            {
                 probe.helper = Some(helper);
                 self.statistics.indirect = self.statistics.indirect.saturating_add(1);
                 probe.deadline = now.saturating_add(INDIRECT * (1 + self.statistics.health));
@@ -554,6 +680,7 @@ impl<const N: usize> Cluster<N> {
             number: self.number,
             started: now,
             paused: false,
+            retries: 0,
             deadline: now.saturating_add(self.statistics.timeout()),
             helper: None,
             version: self.entries.get(target)?.version,
@@ -611,7 +738,7 @@ impl<const N: usize> Cluster<N> {
             }
             return Some(Incoming::Application(peer, data));
         }
-        let (to, reply) = self.handle(from, body.strip_prefix(b"SWM\x02")?, now, out)?;
+        let (to, reply) = self.handle(from, body.strip_prefix(b"SWM\x03")?, now, out)?;
         Some(Incoming::Reply(to, reply))
     }
     fn handle<'a>(
@@ -628,7 +755,11 @@ impl<const N: usize> Cluster<N> {
         if subject >= self.count || id == 0 {
             return None;
         }
-        let (gossip, directory) = gossip.split_at_checked(self.count * 9)?;
+        let (&length, records) = gossip.split_first()?;
+        if !(1..=GOSSIP_LIMIT).contains(&usize::from(length)) {
+            return None;
+        }
+        let (gossip, directory) = records.split_at_checked(usize::from(length) * 10)?;
         match kind {
             PING if subject == self.own => (),
             ACK | LEAVE if subject == from => (),
@@ -636,11 +767,15 @@ impl<const N: usize> Cluster<N> {
             _ => return None,
         }
         let mut updates = [EMPTY; N];
-        for (record, entry) in gossip.chunks_exact(9).zip(&mut updates) {
+        for bytes in gossip.chunks_exact(10) {
+            let (&index, record) = bytes.split_first()?;
+            let entry = updates.get_mut(usize::from(index))?;
+            if usize::from(index) >= self.count || entry.state != State::Unknown {
+                return None;
+            }
             let (version, tail) = record.split_first_chunk()?;
             let version = u64::from_le_bytes(*version);
             let state = match tail {
-                [0] if version == 0 => State::Unknown,
                 [1] if version > 0 => State::Alive,
                 [2] if version > 0 => State::Suspect,
                 [3] if version > 0 => State::Dead,
@@ -673,10 +808,12 @@ impl<const N: usize> Cluster<N> {
             Some(exports)
         };
         for (index, entry) in updates.into_iter().enumerate() {
-            self.merge(index, entry, now)?;
+            if entry.state != State::Unknown {
+                self.merge(index, entry, now)?;
+            }
         }
         if self.entries.get(from)?.version == version {
-            *self.directories.get_mut(from)? = exports.map(|value| (version, value));
+            *self.directories.get_mut(from)? = exports.map(|value| (version, value, now));
         }
         match kind {
             PING => self.emit(from, ACK, self.own, id, out),
@@ -692,7 +829,8 @@ impl<const N: usize> Cluster<N> {
                 {
                     let direct = kind == ACK && probe.helper.is_none();
                     self.statistics.success(
-                        (direct && !probe.paused).then_some(now.saturating_sub(probe.started)),
+                        (direct && !probe.paused && probe.retries == 0)
+                            .then_some(now.saturating_sub(probe.started)),
                     );
                     if direct {
                         self.statistics.direct = self.statistics.direct.saturating_add(1);

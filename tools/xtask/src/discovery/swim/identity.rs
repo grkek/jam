@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const ORIGINAL: usize = 6 * 32;
 const SIZE: usize = distribution::swim::COUNT * 32;
 pub(super) struct Identity {
     pub epoch: u32,
@@ -58,7 +59,7 @@ fn reserve_in(directory: &Path) -> io::Result<Identity> {
         Ok(info) => {
             if !info.is_file()
                 || info.permissions().mode() & 0o077 != 0
-                || info.len() != (SIZE + 4) as u64
+                || info.len() != (ORIGINAL + 4) as u64
             {
                 return Err(io::Error::other("invalid or non-private station state"));
             }
@@ -66,12 +67,48 @@ fn reserve_in(directory: &Path) -> io::Result<Identity> {
             let mut epoch = [0; 4];
             file.read_exact(&mut epoch)?;
             identity.epoch = u32::from_le_bytes(epoch);
-            file.read_exact(&mut identity.seeds)?;
+            file.read_exact(&mut identity.seeds[..ORIGINAL])?;
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            crate::entropy::fill(&mut identity.seeds)?
+            crate::entropy::fill(&mut identity.seeds[..ORIGINAL])?
         }
         Err(error) => return Err(error),
+    }
+    // Preserve the original epoch file byte for byte except its boot counter.
+    // Older launchers can still reserve epochs without losing the extra roots.
+    let extra = directory.join("stations.extra");
+    let extension = &mut identity.seeds[ORIGINAL..];
+    let previous = 10 * 32;
+    let extend = match fs::symlink_metadata(&extra) {
+        Ok(info) => {
+            if !info.is_file()
+                || info.permissions().mode() & 0o077 != 0
+                || (info.len() != extension.len() as u64 && info.len() != previous as u64)
+            {
+                return Err(io::Error::other("invalid or non-private station extension"));
+            }
+            let length = usize::try_from(info.len()).map_err(io::Error::other)?;
+            File::open(&extra)?.read_exact(&mut extension[..length])?;
+            length
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(e),
+    };
+    if extend < extension.len() {
+        crate::entropy::fill(&mut extension[extend..])?;
+        let staging = directory.join("stations.extra.next");
+        if staging.try_exists()? {
+            fs::remove_file(&staging)?;
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&staging)?;
+        file.write_all(extension)?;
+        file.sync_all()?;
+        fs::rename(staging, extra)?;
+        lock.sync_all()?;
     }
     identity.epoch = identity
         .epoch
@@ -87,7 +124,7 @@ fn reserve_in(directory: &Path) -> io::Result<Identity> {
         .mode(0o600)
         .open(&staging)?;
     file.write_all(&identity.epoch.to_le_bytes())?;
-    file.write_all(&identity.seeds)?;
+    file.write_all(&identity.seeds[..ORIGINAL])?;
     file.sync_all()?;
     fs::rename(&staging, path)?;
     lock.sync_all()?;
@@ -107,7 +144,28 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
+        DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let mut legacy = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path.join("stations"))
+            .unwrap();
+        legacy.write_all(&41u32.to_le_bytes()).unwrap();
+        legacy.write_all(&[7; ORIGINAL]).unwrap();
+        drop(legacy);
+        let mut extra = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path.join("stations.extra"))
+            .unwrap();
+        extra.write_all(&[9; 320]).unwrap();
+        drop(extra);
         let a = reserve_in(&path).unwrap();
+        assert_eq!(&a.seeds[ORIGINAL..ORIGINAL + 320], &[9; 320]);
+        assert_eq!(a.epoch, 42);
+        assert_eq!(&a.seeds[..ORIGINAL], &[7; ORIGINAL]);
         let b = reserve_in(&path).unwrap();
         assert_eq!(b.epoch, a.epoch + 1);
         assert!(a.seeds == b.seeds);

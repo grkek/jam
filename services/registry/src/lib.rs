@@ -43,6 +43,11 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// Only live Genesis-owned Peer.* aliases are visible to distribution.
+    pub fn public_bindings(&self) -> impl Iterator<Item = (Name, LocalAddress)> + '_ {
+        self.directory.public_bindings(&LocalTargets)
+    }
+
     /// Process one authenticated delivery. A departed requester can lose its reply.
     pub fn handle(
         &mut self,
