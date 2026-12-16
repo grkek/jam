@@ -17,16 +17,16 @@ use crate::{
         table::with_control_block,
     },
     architecture::aarch64::{
-        early_console::EarlyConsole, exceptions::TrapFrame, memory_management_unit::actor_slot_ceiling,
-        power_interface::halt_machine,
+        early_console::EarlyConsole, exceptions::TrapFrame,
+        memory_management_unit::actor_slot_ceiling, power_interface::halt_machine,
     },
+    information,
     memory::user_copy::{copy_from_actor, copy_to_actor},
     messaging::delivery::{deliver_from_syscall as deliver_message, release_message},
     scheduling::{
         core_local::{NO_ACTOR, current_core_local},
         scheduler::pick_next_after_wait,
     },
-    information
 };
 use foundation::{
     address::LocalAddress,
@@ -146,6 +146,7 @@ pub fn tell_actor(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
                 .ok_or(SystemCallStatus::InvalidUserMemory)?;
             copy_from_actor(space, pointer, bytes)
         })?;
+
         deliver_message(
             destination,
             MessageMetadata {
