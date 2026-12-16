@@ -91,7 +91,7 @@ impl<T> Sender<T> {
         Ok(())
     }
 
-    /// Whether the receiving half is still alive.
+    /// Whether the receiving half has been dropped.
     #[must_use]
     pub fn is_closed(&self) -> bool {
         !self.state.borrow().receiver_alive
@@ -105,10 +105,14 @@ pub struct Receiver<T> {
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        let mut state = self.state.borrow_mut();
-        state.receiver_alive = false;
-        state.waiter = None;
-        state.queue.clear();
+        let queued = {
+            let mut state = self.state.borrow_mut();
+            state.receiver_alive = false;
+            state.waiter = None;
+            core::mem::take(&mut state.queue)
+        };
+        // Dropped only after the borrow ends: a value's destructor may use this channel.
+        drop(queued);
     }
 }
 
@@ -155,6 +159,8 @@ impl<T> Future for Recv<'_, T> {
 }
 
 /// Creates a bounded typed channel bound to `context`'s executor.
+///
+/// A `capacity` of zero is treated as one.
 #[must_use]
 pub fn bounded<T>(context: &StrandContext, capacity: usize) -> (Sender<T>, Receiver<T>) {
     let capacity = capacity.max(1);
@@ -178,6 +184,7 @@ mod tests {
     use alloc::{rc::Rc, vec, vec::Vec};
     use core::cell::RefCell;
 
+    use super::Sender;
     use crate::executor::{Executor, ExecutorConfig, Slice, StrandOptions};
 
     #[derive(Debug, PartialEq, Eq)]
@@ -186,42 +193,28 @@ mod tests {
         weight: u64,
     }
 
+    /// A queued value that owns a sender to the channel it is queued on.
+    struct HoldsSender {
+        _sender: Sender<HoldsSender>,
+    }
+
     #[test]
     fn typed_channel_delivers_values_and_closes_when_sender_drops() {
         let mut executor = Executor::new(ExecutorConfig::default());
-        let received = Rc::new(RefCell::new(Vec::new()));
-        let sink = Rc::clone(&received);
+        let delivered = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&delivered);
 
+        // Create the channel on one strand and hand its halves to two others.
+        let slot = Rc::new(RefCell::new(None));
+        let slot_out = Rc::clone(&slot);
         executor
             .spawn(StrandOptions::default(), move |context| async move {
-                let (sender, mut receiver) = context.channel::<Item>(2);
-                let _ = sender;
-                // Wait for a peer spawned below by keeping channel on this strand first:
-                drop(receiver.try_recv());
+                *slot_out.borrow_mut() = Some(context.channel::<Item>(2));
                 Ok(())
             })
             .unwrap();
-
         let _ = executor.run(0, usize::MAX);
-
-        // Now test cross-strand delivery via a shared setup.
-        let (tx_slot, rx_slot) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(None)));
-        let tx_out = Rc::clone(&tx_slot);
-        let rx_out = Rc::clone(&rx_slot);
-
-        executor
-            .spawn(StrandOptions::default(), move |context| async move {
-                let (sender, receiver) = context.channel::<Item>(2);
-                *tx_out.borrow_mut() = Some(sender);
-                *rx_out.borrow_mut() = Some(receiver);
-                Ok(())
-            })
-            .unwrap();
-
-        let _ = executor.run(0, usize::MAX);
-
-        let mut receiver = rx_slot.borrow_mut().take().unwrap();
-        let sender = tx_slot.borrow_mut().take().unwrap();
+        let (sender, mut receiver) = slot.borrow_mut().take().unwrap();
 
         executor
             .spawn(StrandOptions::default(), move |context| async move {
@@ -240,16 +233,31 @@ mod tests {
             })
             .unwrap();
 
-        loop {
-            if !matches!(executor.run(0, usize::MAX), Slice::Busy) {
-                break;
-            }
-        }
+        while matches!(executor.run(0, usize::MAX), Slice::Busy) {}
 
         assert_eq!(
-            *received.borrow(),
+            *delivered.borrow(),
             vec![Item { id: 1, weight: 10 }, Item { id: 2, weight: 20 }]
         );
+        assert_eq!(executor.live_count(), 0);
+    }
+
+    #[test]
+    fn dropping_receiver_releases_queued_values_that_hold_a_sender() {
+        let mut executor = Executor::new(ExecutorConfig::default());
+        executor
+            .spawn(StrandOptions::default(), |context| async move {
+                let (sender, receiver) = context.channel::<HoldsSender>(1);
+                let value = HoldsSender {
+                    _sender: sender.clone(),
+                };
+                assert!(sender.send(value).is_ok());
+                drop(receiver);
+                assert!(sender.is_closed());
+                Ok(())
+            })
+            .unwrap();
+        let _ = executor.run(0, usize::MAX);
         assert_eq!(executor.live_count(), 0);
     }
 }
