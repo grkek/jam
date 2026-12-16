@@ -17,7 +17,7 @@ use crate::{
         table::with_control_block,
     },
     architecture::aarch64::{
-        exceptions::TrapFrame, memory_management_unit::actor_slot_ceiling,
+        early_console::EarlyConsole, exceptions::TrapFrame, memory_management_unit::actor_slot_ceiling,
         power_interface::halt_machine,
     },
     memory::user_copy::{copy_from_actor, copy_to_actor},
@@ -26,6 +26,7 @@ use crate::{
         core_local::{NO_ACTOR, current_core_local},
         scheduler::pick_next_after_wait,
     },
+    information
 };
 use foundation::{
     address::LocalAddress,

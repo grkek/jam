@@ -342,7 +342,7 @@ fn announce(tree: &Tree, parent: LocalAddress, sequence: u64) {
 
 fn genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
     #[cfg(any(feature = "remote", feature = "swim"))]
-    let mut tree = supervise(&[REGISTRY, OBSERVATORY, discovery::APPLICATION, PING]);
+    let mut tree = supervise(&[REGISTRY, OBSERVATORY, discovery::APPLICATION]);
     #[cfg(not(any(feature = "remote", feature = "swim")))]
     let mut tree = supervise(&[REGISTRY, OBSERVATORY, PING]);
     #[cfg(feature = "swim")]
