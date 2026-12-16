@@ -25,6 +25,7 @@ pub mod node_identifier;
 pub mod page_table_entry;
 /// Physical frame ownership and reserved-memory planning for early bootstrap.
 pub mod physical_memory;
+pub mod remote_spawn;
 pub mod resource_budget;
 pub mod scroll;
 pub mod stress;

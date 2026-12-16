@@ -205,6 +205,9 @@ impl Announcement {
     }
 }
 
+pub mod admission;
+pub mod pressure;
+pub mod scaling;
 /// Three-station authenticated membership drill.
 pub mod swim;
 

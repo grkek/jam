@@ -62,6 +62,35 @@ pub fn read_core_census(core_index: u64) -> Result<(CoreRecord, u64), SystemCall
     Ok((record, core_capacity))
 }
 
+/// Read the standard scheduler fields plus ticks spent running an actor.
+///
+/// # Errors
+/// Returns the kernel rejection or an invalid record error.
+pub fn read_core_pressure(
+    core_index: u64,
+) -> Result<([u64; observation::EXTENDED_CORE_WORDS], u64), SystemCallStatus> {
+    let mut bytes = [0_u8; observation::EXTENDED_CORE_BYTES];
+    // SAFETY: The extended output buffer stays writable throughout the call.
+    let (status, capacity) = unsafe {
+        invoke(
+            SystemCall::ReadCoreCensus.number(),
+            [
+                core_index,
+                bytes.as_mut_ptr() as u64,
+                bytes.len() as u64,
+                1,
+                0,
+                0,
+            ],
+        )
+    };
+    accepted(status)?;
+    Ok((
+        observation::decode(&bytes).ok_or(SystemCallStatus::InvalidArgument)?,
+        capacity,
+    ))
+}
+
 /// Reads diagnostic counters sampled independently across kernel subsystems.
 ///
 /// # Errors

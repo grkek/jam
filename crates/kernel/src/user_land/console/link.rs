@@ -104,6 +104,12 @@ impl Receiver {
                         [b'K', ..] if frame.len() == 6 => 26,
                         b"G" => 24,
                         [b'P', 0 | 1] => 29,
+                        [b'Q', 0 | 1] => 30,
+                        [b'S' | b'V', ..] if frame.len() == 34 => 32,
+                        [b'H', ..] if frame.len() == 34 => 37,
+                        [b'T', 0..=11] => 33,
+                        b"D" => 34,
+                        [b'C', 0..=11] => 36,
                         [b'A', ..] if frame.len() == 35 => 27,
                         _ => stop("invalid membership control"),
                     }

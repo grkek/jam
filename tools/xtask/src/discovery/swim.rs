@@ -4,6 +4,8 @@ mod identity;
 #[cfg(test)]
 mod mesh_tests;
 mod native;
+mod scaling;
+mod spawning;
 use super::{Board, Options, benchmark, build_board, decode, launch_network};
 use distribution::swim::mesh::{fingerprint, station_pin};
 use std::{
@@ -104,7 +106,7 @@ fn config(
     }
     bytes
 }
-fn provision(guests: &mut [Child], sparse: bool) -> Result<Pins, String> {
+fn provision(guests: &mut [Child], sparse: bool, primary: usize) -> Result<Pins, String> {
     let identity = identity::reserve()?;
     let count = guests.len();
     let mut keys = Vec::new();
@@ -128,7 +130,7 @@ fn provision(guests: &mut [Child], sparse: bool) -> Result<Pins, String> {
         }
         write(guest, &bytes)?;
     }
-    write(&mut guests[1], &[b'P', 1])?;
+    write(&mut guests[primary], &[b'P', 1])?;
     Ok(Pins {
         keys,
         connected: vec![vec![false; count]; count],
@@ -317,7 +319,7 @@ fn exercise(
                     }
                     ready[source] = true;
                     if ready.iter().all(|done| *done) {
-                        pins = Some(provision(guests, false)?);
+                        pins = Some(provision(guests, false, 1)?);
                     }
                 }
                 if let Some((_, hex)) = line.split_once("Discovery frame 25 ") {
@@ -604,12 +606,8 @@ fn exercise(
     }
 }
 
-pub(crate) fn run(
-    root: &Path,
-    options: &Options,
-    sparse: bool,
-    registry: bool,
-) -> Result<(), String> {
+pub(crate) fn run(root: &Path, options: &Options, command: &str) -> Result<(), String> {
+    let sparse = command != "swim";
     let graph = if sparse {
         Some(native::Topology::new(options)?)
     } else {
@@ -631,7 +629,7 @@ pub(crate) fn run(
             ports.push(port);
         }
         if let Some(topology) = graph {
-            native::exercise(&mut guests, &mut ports, &events, topology, registry)
+            native::exercise(&mut guests, &mut ports, &events, topology, command)
         } else {
             exercise(&network, &mut guests, &mut ports, &events)
         }

@@ -9,6 +9,7 @@ publish = false
 # The shared inbox test compiles the kernel spin lock directly.
 benchmark = []
 remote = []
+placement = ["remote"]
 
 [dependencies]
 foundation.workspace = true
@@ -47,3 +48,11 @@ path = "swim.rs"
 [[test]]
 name = "swim_scale"
 path = "swim_scale.rs"
+
+[[test]]
+name = "remote_spawn"
+path = "remote_spawn.rs"
+
+[[test]]
+name = "scaling"
+path = "scaling.rs"

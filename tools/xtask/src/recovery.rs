@@ -1,12 +1,6 @@
 //! Boot a fault-injecting user image and verify the ordered recovery reports.
-use super::{Board, Options, benchmark, build_board};
-use std::{
-    io::{BufRead, BufReader},
-    path::Path,
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
-};
+use super::{Board, Options, boot};
+use std::path::Path;
 
 const STEPS: [&str; 5] = [
     "Kernel Steward started as ",
@@ -17,36 +11,9 @@ const STEPS: [&str; 5] = [
 ];
 
 pub(super) fn run(root: &Path, board: Board, options: &Options) -> Result<(), String> {
-    let output = build_board(root, board, options)?;
-    let mut guest = benchmark::launch(&output, board, &[])?;
-    let result = (|| {
-        let serial = guest.stdout.take().ok_or("no serial output")?;
-        let (sender, receiver) = mpsc::sync_channel(128);
-        thread::spawn(move || {
-            for line in BufReader::new(serial).lines() {
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let deadline = Instant::now() + Duration::from_secs(45);
-        let mut progress = Progress::default();
-        loop {
-            let timeout = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or("recovery timeout")?;
-            let line = receiver
-                .recv_timeout(timeout)
-                .map_err(|e| format!("waiting for {} ({e})", STEPS[progress.step]))?
-                .map_err(|e| e.to_string())?;
-            println!("{line}");
-            if progress.observe(&line)? {
-                return Ok(());
-            }
-        }
-    })();
-    benchmark::stop(&mut guest)?;
-    result
+    let mut progress = Progress::default();
+    boot::verify(root, board, options, 45, |line| progress.observe(line))
+        .map_err(|error| format!("recovery step {}: {error}", progress.step + 1))
 }
 
 #[derive(Default)]

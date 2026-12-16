@@ -564,3 +564,133 @@ fn directory_snapshot_rejects_partial_and_duplicate_bindings() {
             .is_none()
     );
 }
+
+#[test]
+fn pressure_percentages_and_wire_bounds() {
+    use distribution::{
+        ANNOUNCEMENT_BYTES, Announcement,
+        pressure::{Counters, Pressure, WIDTH},
+    };
+    let stats = [1, 1000, 250, 512, 128, 0, 2, 100, 10, 0];
+    let old = Counters {
+        cores: 2,
+        ticks: 100,
+        busy: 50,
+        queued: 0,
+    };
+    let current = Counters {
+        cores: 2,
+        ticks: 200,
+        busy: 120,
+        queued: 4,
+    };
+    let mut sample = Pressure::sample(stats, old, current).unwrap();
+    assert_eq!(sample.node, [70, 75, 50, 10, 25]);
+    assert!(Pressure::sample(stats, current, current).is_none());
+    assert!(Pressure::sample(stats, current, old).is_none());
+    assert!(Pressure::sample(stats, Counters::default(), current).is_none());
+    assert!(sample.set_inbox(0, 1, 0).is_none());
+    assert!(sample.set_inbox(0, 513, 512).is_none());
+    sample.set_inbox(0, 384, 512).unwrap();
+    assert!(sample.penalty(0) > sample.penalty(1));
+    for field in 0..5 {
+        let mut saturated = Pressure::default();
+        saturated.node[field] = 100;
+        assert!(saturated.penalty(0) > 0);
+    }
+    let peer = distribution::remote::identity(&[3; 32]);
+    let registry = LocalAddress::new(4, 1);
+    let announcement = Announcement::new(peer, 1, 1, registry).unwrap();
+    let mut exports = Exports::default();
+    exports
+        .insert(Name::from_static("Peer.Image"), LocalAddress::new(5, 3))
+        .unwrap();
+    let mut bytes = [0; LIMIT];
+    let original = exports.encode(announcement, &mut bytes).unwrap();
+    assert!(
+        Exports::decode(original, peer)
+            .unwrap()
+            .1
+            .pressure
+            .is_none()
+    );
+    exports.pressure = Some(sample);
+    let mut encoded = exports.encode(announcement, &mut bytes).unwrap().to_vec();
+    assert_eq!(
+        Exports::decode(&encoded, peer).unwrap().1.pressure,
+        Some(sample)
+    );
+    for size in 1..WIDTH + 2 {
+        assert!(Exports::decode(&encoded[..ANNOUNCEMENT_BYTES + size], peer).is_none());
+    }
+    encoded[ANNOUNCEMENT_BYTES + 2] = 101;
+    assert!(Exports::decode(&encoded, peer).is_none());
+    encoded[ANNOUNCEMENT_BYTES + 1] = 2;
+    assert!(Exports::decode(&encoded, peer).is_none());
+}
+
+#[test]
+fn overload_is_service_specific_and_ages_before_the_binding() {
+    use distribution::pressure::Pressure;
+    let mut lab = Lab::new(4, 2);
+    lab.establish();
+    let registry = LocalAddress::new(4, 1);
+    let actor = LocalAddress::new(7, 1);
+    let publish = |lab: &mut Lab, index: usize, loaded: bool| {
+        let mut exports = Exports::default();
+        exports
+            .insert(Name::from_static("Peer.Image"), actor)
+            .unwrap();
+        exports
+            .insert(Name::from_static("Peer.Read"), LocalAddress::new(8, 1))
+            .unwrap();
+        let mut sample = Pressure::default();
+        sample
+            .set_inbox(0, if loaded { 384 } else { 0 }, 512)
+            .unwrap();
+        exports.pressure = Some(sample);
+        let mut out = [0; LIMIT];
+        let group = &mut lab.nodes[index].1;
+        group.publish(registry, exports);
+        if index == 0 {
+            return;
+        }
+        let (target, packet) = group.refresh_directory(&mut 0, &mut out).unwrap();
+        assert_eq!(target, 0);
+        let packet = lab.send(index, 0, packet).unwrap();
+        assert!(matches!(
+            lab.nodes[0]
+                .1
+                .ingest_encrypted(index, &packet, lab.now, &mut [0; LIMIT], &mut out),
+            Some(Incoming::Reply(..))
+        ));
+    };
+    publish(&mut lab, 1, false);
+    publish(&mut lab, 2, true);
+    publish(&mut lab, 0, true);
+    let (mesh, group) = &lab.nodes[0];
+    let image = b"Peer.Image";
+    assert_eq!(
+        mesh.resolve(group, image).unwrap().node_identifier(),
+        group.peer(1).unwrap()
+    );
+    assert_eq!(
+        mesh.resolve(group, b"Peer.Read").unwrap().node_identifier(),
+        group.peer(2).unwrap()
+    );
+    assert!(mesh.prefer_remote(group, image, actor).is_some());
+    assert!(
+        mesh.prefer_remote(group, image, LocalAddress::new(7, 2))
+            .is_none()
+    );
+    publish(&mut lab, 0, false);
+    let (mesh, group) = &lab.nodes[0];
+    assert!(mesh.prefer_remote(group, image, actor).is_none());
+    lab.settle(6);
+    let (mesh, group) = &lab.nodes[0];
+    assert!(mesh.provider(group, 2, image).unwrap().sample.is_none());
+    assert_eq!(
+        mesh.resolve(group, image).unwrap().node_identifier(),
+        group.peer(2).unwrap()
+    );
+}

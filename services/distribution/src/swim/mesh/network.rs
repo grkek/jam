@@ -31,6 +31,8 @@ pub enum Update<'a> {
     Direct(usize, &'a [u8]),
 }
 
+pub use crate::pressure::Provider;
+
 impl Mesh {
     /// Whether dynamic routing is active.
     #[must_use]
@@ -71,36 +73,73 @@ impl Mesh {
         self.begin(index, self.epoch, 0)
     }
 
-    /// A cached export cannot outlive its last usable path.
+    /// Current path cost and the receiver's fresh pressure estimate for one exact binding.
+    #[must_use]
+    pub fn provider(&self, group: &Membership, index: usize, name: &[u8]) -> Option<Provider> {
+        let peer = group.live(index)?.peer();
+        let (_, exports, received) = group.directories.get(index)?.as_ref()?;
+        let age = self.clock.saturating_sub(*received);
+        let path = if let Some(graph) = &self.graph {
+            if age >= 15_000_000_000 {
+                return None;
+            }
+            graph.cost(index)?
+        } else {
+            1
+        };
+        let actor = exports.lookup(name)?;
+        let load = exports
+            .load(name)
+            .filter(|_| age < crate::pressure::FRESH_FOR);
+        Some(Provider {
+            received_at: *received,
+            address: foundation::address::RemoteAddress::new(peer, actor),
+            path,
+            score: path.saturating_add(load.map_or(0, |(_, penalty)| penalty)),
+            sample: load.and_then(|(inbox, _)| Some((exports.pressure?.node, inbox))),
+        })
+    }
+
+    fn best(&self, group: &Membership, name: &[u8]) -> Option<Provider> {
+        (0..group.count)
+            .filter_map(|index| self.provider(group, index, name))
+            .min_by_key(|provider| {
+                (
+                    provider.score,
+                    provider.address.node_identifier().to_wire_bytes(),
+                )
+            })
+    }
+
+    /// Choose the cheapest eligible provider with deterministic ties.
     #[must_use]
     pub fn resolve(
         &self,
         group: &Membership,
         name: &[u8],
     ) -> Option<foundation::address::RemoteAddress> {
-        let Some(graph) = self.graph.as_ref() else {
-            return group.resolve(name);
-        };
-        // Receipt time is local. Gossip and routing hints never extend a binding.
-        (0..group.count)
-            .filter_map(|index| {
-                let cost = graph.cost(index)?;
-                let peer = group.live(index)?.peer();
-                let (_, exports, received) = group.directories.get(index)?.as_ref()?;
-                if self.clock.saturating_sub(*received) >= 15_000_000_000 {
-                    return None;
-                }
-                let address = exports.lookup(name)?;
-                Some((
-                    (cost, peer.to_wire_bytes()),
-                    foundation::address::RemoteAddress::new(peer, address),
-                ))
-            })
-            .min_by_key(|(rank, _)| *rank)
-            .map(|(_, address)| address)
+        Some(self.best(group, name)?.address)
     }
 
-    /// Try a provider hint on a lookup miss. The exact export is checked only
+    /// Override a local hit only when a fresh, generation-matched snapshot
+    /// shows a strictly better remote provider. Ties remain local.
+    #[must_use]
+    pub fn prefer_remote(
+        &self,
+        group: &Membership,
+        name: &[u8],
+        local: foundation::address::LocalAddress,
+    ) -> Option<foundation::address::RemoteAddress> {
+        let (_, exports) = group.local.as_ref()?;
+        if exports.lookup(name)? != local {
+            return None;
+        }
+        let (_, cost) = exports.load(name)?;
+        let remote = self.best(group, name)?;
+        (remote.sample.is_some() && remote.score < cost).then_some(remote.address)
+    }
+
+    /// Probe a hint that could beat the current provider. The exact export is checked only
     /// after the normal authenticated directory exchange. Either side may
     /// be the handshake initiator, so send a routed wake-up in both cases.
     pub fn demand<'a>(
@@ -110,14 +149,21 @@ impl Mesh {
         out: &'a mut [u8; LIMIT],
     ) -> Option<(usize, &'a [u8])> {
         let graph = self.graph.as_ref()?;
-        let current = self.resolve(group, name);
-        let ceiling = current
-            .and_then(|address| {
-                (0..group.count)
-                    .find(|&i| group.peer(i) == Some(address.node_identifier()))
-                    .and_then(|i| graph.cost(i))
-            })
-            .unwrap_or(u32::MAX);
+        let ceiling = self
+            .best(group, name)
+            .map_or(u32::MAX, |provider| provider.score);
+        // A healthy local binding needs no additional sessions. Remote
+        // paths have positive cost and ties never displace the local actor.
+        let ceiling = if let Some((_, exports)) = group
+            .local
+            .as_ref()
+            .filter(|(_, exports)| exports.lookup(name).is_some())
+        {
+            let (_, local_cost) = exports.load(name)?;
+            ceiling.min(local_cost.checked_sub(1)?)
+        } else {
+            ceiling
+        };
         let index = graph.candidate(name, |i| {
             graph.cost(i).is_some_and(|cost| cost <= ceiling)
                 && self.pins.get(i).is_some_and(Option::is_some)

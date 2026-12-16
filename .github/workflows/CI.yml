@@ -21,17 +21,26 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
 
+      - name: Drop any cached firmware checkout
+        run: rm -rf target/raspberry-pi-4/firmware
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Clippy
+      - name: Clippy (all targets)
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Host-side tests
-        run: cargo test
+        run: cargo xtask test
 
-      - name: Build virtual board (release)
-        run: cargo xtask build --release --board virtual
+      - name: Hybrid identity proofs
+        run: cargo xtask identity
+
+      - name: SWIM with 100 members (simulated link)
+        run: cargo xtask swim-scale --release
+
+      - name: Build all boards (release)
+        run: cargo xtask build --release
 
   boot:
     name: Boot ${{ matrix.board }} (${{ matrix.suite }})
@@ -42,16 +51,14 @@ jobs:
       fail-fast: false
       matrix:
         board: [virtual, raspberry-pi-4]
-        suite: [stress, residency]
+        suite: [stress, residency, recovery]
         include:
           - board: virtual
             os: ubuntu-latest
-            run: run
           # QEMU's raspi4b machine arrived in QEMU 9.0; Ubuntu 24.04 ships 8.2.
           # Switch this to ubuntu-latest once its apt QEMU is new enough.
           - board: raspberry-pi-4
             os: macos-latest
-            run: run-raspberry-pi-4
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
@@ -73,20 +80,11 @@ jobs:
         if: matrix.board == 'raspberry-pi-4'
         run: rm -rf target/raspberry-pi-4/firmware
 
-      - name: Build ${{ matrix.board }} (${{ matrix.suite }})
-        run: cargo xtask build --board ${{ matrix.board }} --${{ matrix.suite }}
-
       - name: Boot ${{ matrix.board }} and run ${{ matrix.suite }}
         shell: bash
         run: |
-          log="boot-${{ matrix.board }}-${{ matrix.suite }}.log"
-          if [[ "${{ matrix.suite }}" == "residency" ]]; then
-            bash tools/ci/boot-test.sh "$log" 300 --residency \
-              cargo xtask ${{ matrix.run }} --residency
-          else
-            bash tools/ci/boot-test.sh "$log" 120 \
-              cargo xtask ${{ matrix.run }} --stress
-          fi
+          set -o pipefail
+          cargo xtask ${{ matrix.suite }} --board ${{ matrix.board }} 2>&1 | tee "boot-${{ matrix.board }}-${{ matrix.suite }}.log"
 
       - name: Upload boot log
         if: always()
@@ -94,3 +92,78 @@ jobs:
         with:
           name: boot-log-${{ matrix.board }}-${{ matrix.suite }}
           path: boot-${{ matrix.board }}-${{ matrix.suite }}.log
+
+  # Virtual board only: QEMU's raspi4b machine has no Ethernet controller.
+  network:
+    name: Network (${{ matrix.suite }})
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - discovery
+          - remote
+          - swim
+          - mesh
+          - registry
+          - placement
+          - remote-spawn
+          - autoscale
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-arm
+
+      - name: QEMU version
+        run: qemu-system-aarch64 --version
+
+      - name: Run ${{ matrix.suite }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo xtask ${{ matrix.suite }} --board virtual 2>&1 | tee "network-${{ matrix.suite }}.log"
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: network-log-${{ matrix.suite }}
+          path: network-${{ matrix.suite }}.log
+
+  # No regression gate: shared runners are too noisy to compare timings.
+  benchmark:
+    name: Benchmarks
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-arm
+
+      - name: Run benchmarks
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            cargo xtask cryptography-benchmark --release
+            cargo xtask mesh-benchmark --release
+            cargo xtask benchmark --release --board virtual --trials 3 --csv
+          } 2>&1 | tee benchmarks.log
+
+      - name: Upload benchmark log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-log
+          path: benchmarks.log

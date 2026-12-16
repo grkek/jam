@@ -224,11 +224,11 @@ fn read_core_census(arguments: [u64; 6], return_value: &mut u64) -> Result<(), S
         core_number,
         user_pointer,
         byte_capacity,
-        reserved_three,
+        format,
         reserved_four,
         reserved_five,
     ] = arguments;
-    if reserved_three != 0 || reserved_four != 0 || reserved_five != 0 {
+    if format > 1 || reserved_four != 0 || reserved_five != 0 {
         return Err(SystemCallStatus::InvalidArgument);
     }
 
@@ -237,7 +237,11 @@ fn read_core_census(arguments: [u64; 6], return_value: &mut u64) -> Result<(), S
         .get(core_index)
         .ok_or(SystemCallStatus::InvalidArgument)?;
 
-    let required_byte_count = observation::CORE_RECORD_BYTE_COUNT;
+    let required_byte_count = if format == 1 {
+        observation::EXTENDED_CORE_BYTES
+    } else {
+        observation::CORE_RECORD_BYTE_COUNT
+    };
     if byte_capacity < required_byte_count as u64 {
         *return_value = required_byte_count as u64;
         return Err(SystemCallStatus::BufferTooSmall);
@@ -256,12 +260,14 @@ fn read_core_census(arguments: [u64; 6], return_value: &mut u64) -> Result<(), S
         statistics.migration_count,
         statistics.idle_dispatch_count,
     ];
-    let mut bytes = [0_u8; observation::CORE_RECORD_BYTE_COUNT];
-    if !observation::encode(&record, &mut bytes) {
+    let mut bytes = [0_u8; observation::EXTENDED_CORE_BYTES];
+    let (standard, extended) = bytes.split_at_mut(observation::CORE_RECORD_BYTE_COUNT);
+    extended.copy_from_slice(&core.busy_ticks().to_le_bytes());
+    if !observation::encode(&record, standard) {
         return Err(SystemCallStatus::InvalidArgument);
     }
 
-    copy_record(user_pointer, &bytes)?;
+    copy_record(user_pointer, bytes.split_at(required_byte_count).0)?;
     *return_value = core_locals().len() as u64;
     Ok(())
 }

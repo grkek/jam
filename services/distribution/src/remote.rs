@@ -147,13 +147,34 @@ pub fn verify<'a>(
 
 /// A bounded directory carried inside the signed announcement.
 #[derive(Default, Clone, Copy)]
-pub struct Exports([Option<(Name, LocalAddress)>; foundation::userland::EXPORT_LIMIT]);
+pub struct Exports {
+    bindings: [Option<(Name, LocalAddress)>; foundation::userland::EXPORT_LIMIT],
+    /// Advisory pressure authenticated alongside these exact bindings.
+    pub pressure: Option<crate::pressure::Pressure>,
+}
 
 impl Exports {
+    /// Iterate the actors in wire order for generation-checked sampling.
+    pub fn targets(&self) -> impl Iterator<Item = LocalAddress> + '_ {
+        self.bindings.iter().flatten().map(|(_, actor)| *actor)
+    }
+
+    /// Return the exact service's measured pressure and placement cost.
+    #[must_use]
+    pub fn load(&self, name: &[u8]) -> Option<(u8, u32)> {
+        let sample = self.pressure?;
+        let index = self
+            .bindings
+            .iter()
+            .flatten()
+            .position(|(key, _)| key.as_str().as_bytes() == name)?;
+        Some((*sample.inboxes.get(index)?, sample.penalty(index)))
+    }
+
     /// Local names used to build routing hints. A hint cannot authorize a binding.
     #[cfg(feature = "secure-session")]
     pub(crate) fn names(&self) -> impl Iterator<Item = &[u8]> {
-        self.0
+        self.bindings
             .iter()
             .flatten()
             .map(|(name, _)| name.as_str().as_bytes())
@@ -163,13 +184,13 @@ impl Exports {
         if name.is_unnamed() || self.lookup(name.as_str().as_bytes()).is_some() || !valid(actor) {
             return None;
         }
-        *self.0.iter_mut().find(|slot| slot.is_none())? = Some((name, actor));
+        *self.bindings.iter_mut().find(|slot| slot.is_none())? = Some((name, actor));
         Some(())
     }
     /// Resolve an exact, case-sensitive name.
     #[must_use]
     pub fn lookup(&self, name: &[u8]) -> Option<LocalAddress> {
-        self.0
+        self.bindings
             .iter()
             .flatten()
             .find(|(key, _)| key.as_str().as_bytes() == name)
@@ -178,22 +199,31 @@ impl Exports {
     /// Does this generation have a public binding?
     #[must_use]
     pub fn contains(&self, actor: LocalAddress) -> bool {
-        self.0.iter().flatten().any(|(_, target)| *target == actor)
+        self.bindings
+            .iter()
+            .flatten()
+            .any(|(_, target)| *target == actor)
     }
     /// Append length-prefixed service bindings to a discovery record.
     pub fn encode<'a>(&self, announcement: Announcement, output: &'a mut [u8]) -> Option<&'a [u8]> {
         output
             .get_mut(..ANNOUNCEMENT_BYTES)?
             .copy_from_slice(&announcement.encode());
-        let size = self
-            .encode_bindings(output.get_mut(ANNOUNCEMENT_BYTES..)?)?
-            .len();
-        output.get(..ANNOUNCEMENT_BYTES + size)
+        // A zero-length name is illegal in the original directory format.
+        let mut offset = ANNOUNCEMENT_BYTES;
+        if let Some(sample) = self.pressure {
+            let (marker, data) = output.get_mut(offset..)?.split_first_chunk_mut::<2>()?;
+            *marker = [0, 1];
+            sample.encode(data.get_mut(..crate::pressure::WIDTH)?)?;
+            offset += 2 + crate::pressure::WIDTH;
+        }
+        let size = self.encode_bindings(output.get_mut(offset..)?)?.len();
+        output.get(..offset + size)
     }
     /// Encode one complete snapshot for local Registry IPC or an announcement.
     pub fn encode_bindings<'a>(&self, output: &'a mut [u8]) -> Option<&'a [u8]> {
         let mut offset = 0;
-        for (name, actor) in self.0.iter().flatten() {
+        for (name, actor) in self.bindings.iter().flatten() {
             let key = name.as_str().as_bytes();
             for part in [
                 &[u8::try_from(key.len()).ok()?][..],
@@ -215,7 +245,15 @@ impl Exports {
         if announcement.node() != peer {
             return None;
         }
-        Some((announcement, Self::decode_bindings(rest)?))
+        let (pressure, rest) = if let Some(extension) = rest.strip_prefix(&[0, 1]) {
+            let (bytes, tail) = extension.split_at_checked(crate::pressure::WIDTH)?;
+            (Some(crate::pressure::Pressure::decode(bytes)?), tail)
+        } else {
+            (None, rest)
+        };
+        let mut exports = Self::decode_bindings(rest)?;
+        exports.pressure = pressure;
+        Some((announcement, exports))
     }
     /// Reject a malformed snapshot atomically, including duplicate keys.
     #[must_use]

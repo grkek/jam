@@ -67,7 +67,7 @@ mod registry {
                 DIRECTORY.to_packed()
             } else {
                 assert_eq!(sender, DIRECTORY);
-                assert!(name == SERVICE);
+                assert!(name == SERVICE || name.as_str() == "Peer.Image");
                 state.target.map_or(0, LocalAddress::to_packed)
             };
             state
@@ -306,4 +306,30 @@ fn remote_fallback_and_authenticated_reply_preserve_identity() {
         Err(Status::InvalidArgument)
     );
     assert!(routing::remote::decode(&[0; 12], 1).is_err());
+}
+
+#[cfg(feature = "placement")]
+#[test]
+fn public_local_hit_compares_the_current_generation_and_falls_back_locally() {
+    let service = Name::from_static("Peer.Image");
+    let local = LocalAddress::new(8, 3);
+    let remote = Address::Remote(RemoteAddress::new(
+        NodeIdentifier::from_ed25519_public_key(&[2; 32]),
+        CLIENT,
+    ));
+    SCENARIO.with_borrow_mut(|state| state.target = Some(local));
+    assert_eq!(routing::resolve(service, 10), Ok(Address::Local(local)));
+    SCENARIO.with_borrow_mut(|state| {
+        let (target, tag, _, query) = &state.attempts[0];
+        assert_eq!(
+            (*target, *tag),
+            (STEWARD, foundation::userland::COMPARE_PROVIDER)
+        );
+        assert_eq!(&query[..8], &local.to_packed().to_le_bytes());
+        assert_eq!(&query[8..], b"Peer.Image");
+        state.peer = Some(remote);
+    });
+    assert_eq!(routing::resolve(service, 10), Ok(remote));
+    assert_eq!(routing::resolve(SERVICE, 10), Ok(Address::Local(local)));
+    assert_eq!(SCENARIO.with_borrow(|state| state.attempts.len()), 2);
 }

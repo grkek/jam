@@ -141,8 +141,13 @@ pub(super) fn exercise(
     ports: &mut [UnixStream],
     events: &mpsc::Receiver<(usize, Event)>,
     mut topology: Topology,
-    registry: bool,
+    command: &str,
 ) -> Result<(), String> {
+    let autoscale = command == "autoscale";
+    let registry = autoscale || matches!(command, "registry" | "placement");
+    let mut scaling = scaling::Drill::default();
+    let mut spawning = spawning::Drill::default();
+    let mut placement = PlacementDrill::default();
     let mut drill = RegistryDrill::default();
     let count = guests.len();
     let mut ready = vec![false; count];
@@ -179,11 +184,43 @@ pub(super) fn exercise(
                     }
                     ready[source] = true;
                     if ready.iter().all(|&x| x) {
-                        let group = provision(guests, true)?;
+                        let group = provision(guests, true, if autoscale { 2 } else { 1 })?;
                         enroll(guests, &group, false)?;
                         pins = Some(group);
                         since = Instant::now();
                     }
+                }
+                if let Some((_, hex)) = line.split_once("Discovery frame 38 ") {
+                    if !autoscale || source != 1 || !active {
+                        return Err("unexpected retirement".into());
+                    }
+                    scaling.retired(&decode(hex)?, guests)?;
+                }
+                if let Some((_, hex)) = line.split_once("Discovery frame 36 ") {
+                    if autoscale && source == 1 && active {
+                        scaling.census(&decode(hex)?, guests)?;
+                        continue;
+                    }
+                    if command != "remote-spawn" || !active || source != 1 {
+                        return Err("unexpected census".into());
+                    }
+                    if spawning.audit(&decode(hex)?, guests)? {
+                        println!(
+                            "Remote spawn passed. Two supervised workers served named calls and retired, {records} unicast frames."
+                        );
+                        return Ok(());
+                    }
+                }
+                if let Some((_, hex)) = line.split_once("Discovery frame 35 ") {
+                    if command != "remote-spawn" || !active {
+                        return Err("unexpected spawn evidence".into());
+                    }
+                    spawning.observe(
+                        source,
+                        &decode(hex)?,
+                        pins.as_ref().ok_or("missing pins")?,
+                        guests,
+                    )?;
                 }
                 if let Some((_, hex)) = line.split_once("Discovery frame 28 ") {
                     memory[source] = memory[source].max(
@@ -222,13 +259,13 @@ pub(super) fn exercise(
                         continue;
                     }
                     if report[8] == 0 {
-                        if registry && report.len() == 9 {
+                        if command == "registry" && report.len() == 9 {
                             previous = id;
                             drill.observe(None, guests, &mut topology)?;
                         }
                         continue;
                     }
-                    if report.len() != 20 || report[8] != 1 {
+                    if !matches!(report.len(), 20 | 42) || report[8] != 1 {
                         return Err("bad echo result".into());
                     }
                     let provider = usize::from(report[19]);
@@ -253,6 +290,24 @@ pub(super) fn exercise(
                     if registry {
                         if !matches!((provider, last, hops), (1, 3, 3) | (2, 2, 1)) {
                             return Err("unexpected provider path".into());
+                        }
+                        if autoscale {
+                            if scaling.echo(id, provider, &report[20..], guests)? {
+                                println!(
+                                    "Autoscaling passed. Two complete replica lifecycles, {records} unicast frames."
+                                );
+                                return Ok(());
+                            }
+                            continue;
+                        }
+                        if command == "placement" {
+                            if placement.observe(provider, guests, report[20..].try_into().ok())? {
+                                println!(
+                                    "Placement passed. Both replicas stayed published, {records} unicast frames."
+                                );
+                                return Ok(());
+                            }
+                            continue;
                         }
                         if drill.observe(Some(provider), guests, &mut topology)? {
                             println!(
@@ -356,6 +411,12 @@ pub(super) fn exercise(
                             "All neighbour sessions ready after {:?}. Starting lookups.",
                             since.elapsed()
                         );
+                        if autoscale {
+                            scaling.begin(group, guests)?;
+                        }
+                        if command == "remote-spawn" {
+                            spawning.begin(group, guests)?;
+                        }
                         for guest in guests.iter_mut() {
                             write(guest, b"G")?;
                         }
@@ -436,6 +497,75 @@ impl RegistryDrill {
             }
             _ => return Ok(true),
         }
+        self.stage += 1;
+        Ok(false)
+    }
+}
+
+/// The caller gets no placement commands. Require fresh authenticated
+/// measurements from both providers and two distinct replies per transition.
+#[derive(Default)]
+struct PlacementDrill {
+    stage: usize,
+    consecutive: usize,
+}
+impl PlacementDrill {
+    fn observe(
+        &mut self,
+        provider: usize,
+        guests: &mut [Child],
+        sample: Option<[u8; 22]>,
+    ) -> Result<bool, String> {
+        if self.stage == 0 {
+            if provider == 1 {
+                write(&mut guests[2], &[b'P', 1])?;
+                println!("Three-hop service ready. Publishing adjacent replica.");
+                self.stage = 1;
+            }
+            return Ok(false);
+        }
+        let Some(sample) = sample else {
+            self.consecutive = 0;
+            return Ok(false);
+        };
+        let (values, bytes) = sample.split_at(6);
+        let mut costs = [0u32; 4];
+        for (cost, field) in costs.iter_mut().zip(bytes.chunks_exact(4)) {
+            *cost = u32::from_le_bytes(field.try_into().map_err(|_| "invalid cost")?);
+        }
+        let [near, far, near_score, far_score] = costs;
+        let loaded = self.stage == 2;
+        if values.iter().any(|&v| v > 100)
+            || near == 0
+            || far == 0
+            || near_score < near
+            || far_score < far
+        {
+            return Err("invalid placement evidence".into());
+        }
+        let matched = near < far
+            && if loaded {
+                provider == 1 && values[5] >= 60 && near_score > far_score
+            } else {
+                provider == 2 && values[5] < 10 && near_score < far_score
+            };
+        if !matched {
+            self.consecutive = 0;
+            return Ok(false);
+        }
+        self.consecutive += 1;
+        if self.consecutive < 2 {
+            return Ok(false);
+        }
+        self.consecutive = 0;
+        println!(
+            "Selected node {provider}. Node 2 CPU {}%, frames {}%, queue {}%, slots {}%, pool {}%, inbox {}%. Path costs {near}/{far}, scores {near_score}/{far_score}.",
+            values[0], values[1], values[2], values[3], values[4], values[5]
+        );
+        if self.stage == 3 {
+            return Ok(true);
+        }
+        write(&mut guests[2], &[b'Q', u8::from(!loaded)])?;
         self.stage += 1;
         Ok(false)
     }

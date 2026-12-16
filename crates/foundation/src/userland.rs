@@ -57,6 +57,8 @@ pub const REMOTE_RESOLVED: Tag = Tag::new(0x4a41, 14);
 pub const OUTBOUND: Tag = Tag::new(0x4a41, 15);
 /// System Steward to recipient. The inner tag has no local authority.
 pub const INBOUND: Tag = Tag::new(0x4a41, 16);
+/// Compare an already resolved local generation against remote replicas.
+pub const COMPARE_PROVIDER: Tag = Tag::new(0x4a41, 17);
 /// Maximum public aliases in an atomic discovery snapshot.
 pub const EXPORT_LIMIT: usize = 8;
 /// One application record fits in a signed Ethernet packet.
