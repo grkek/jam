@@ -18,6 +18,7 @@ mod pressure;
 mod scaling;
 #[cfg(feature = "swim")]
 mod spawning;
+extern crate alloc;
 use super::fail;
 use foundation::{
     address::LocalAddress,
@@ -45,7 +46,8 @@ use strand::steward::{
 const GENESIS: ChildId = ChildId(2);
 const REGISTRY: ChildId = ChildId(3);
 const OBSERVATORY: ChildId = ChildId(4);
-const PING: ChildId = ChildId(7);
+const MULE: ChildId = ChildId(7);
+const PING: ChildId = ChildId(8);
 
 fn require<T, E>(result: Result<T, E>) -> T {
     result.unwrap_or_else(|_| fail())
@@ -57,6 +59,84 @@ fn check(ok: bool) {
 }
 fn send(to: LocalAddress, tag: Tag, correlation: u64, payload: &[u8]) {
     require(inbox::tell_actor(to, tag, correlation, payload));
+}
+
+fn smoke_test_mule(mule: LocalAddress, record: &mut [u8]) {
+    use mule_service::protocol;
+
+    let name = b"boot.txt";
+    let content = b"Mule is alive in EL0! ".repeat(8);
+    let mut write_payload = alloc::vec::Vec::with_capacity(1 + name.len() + content.len());
+    write_payload.push(u8::try_from(name.len()).unwrap_or_else(|_| fail()));
+    write_payload.extend_from_slice(name);
+    write_payload.extend_from_slice(&content);
+
+    // 1. Write (verifies compression shrank the payload).
+    send(mule, protocol::WRITE, 1, &write_payload);
+    let write_reply = require(inbox::await_matching(
+        MessageSelector {
+            sender: Some(mule),
+            tag: Some(protocol::RESULT),
+            correlation: Some(1),
+        },
+        record,
+    ));
+    check(write_reply.payload.first() == Some(&protocol::STATUS_OK));
+    let logical = u32::from_le_bytes(require(
+        write_reply.payload.get(1..5).unwrap_or(&[]).try_into(),
+    ));
+    let stored = u32::from_le_bytes(require(
+        write_reply.payload.get(5..9).unwrap_or(&[]).try_into(),
+    ));
+    check(stored < logical);
+
+    // 2. Commit (verifies superblock flip from generation 1 -> 2).
+    send(mule, protocol::COMMIT, 2, &[]);
+    let commit_reply = require(inbox::await_matching(
+        MessageSelector {
+            sender: Some(mule),
+            tag: Some(protocol::RESULT),
+            correlation: Some(2),
+        },
+        record,
+    ));
+    check(commit_reply.payload.first() == Some(&protocol::STATUS_OK));
+    let generation = u64::from_le_bytes(require(
+        commit_reply.payload.get(1..9).unwrap_or(&[]).try_into(),
+    ));
+    check(generation >= 2);
+
+    // 3. Read back and verify exact bytes.
+    send(mule, protocol::READ, 3, name);
+    let read_reply = require(inbox::await_matching(
+        MessageSelector {
+            sender: Some(mule),
+            tag: Some(protocol::DATA),
+            correlation: Some(3),
+        },
+        record,
+    ));
+    check(read_reply.payload.first() == Some(&protocol::STATUS_OK));
+    check(read_reply.payload.get(1..) == Some(content.as_slice()));
+
+    // 4. Scrub (verifies healthy extents and zero bit-rot).
+    send(mule, protocol::SCRUB, 4, &[]);
+    let scrub_reply = require(inbox::await_matching(
+        MessageSelector {
+            sender: Some(mule),
+            tag: Some(protocol::SCRUB_RESULT),
+            correlation: Some(4),
+        },
+        record,
+    ));
+    check(scrub_reply.payload.first() == Some(&protocol::STATUS_OK));
+    let healthy = u32::from_le_bytes(require(
+        scrub_reply.payload.get(1..5).unwrap_or(&[]).try_into(),
+    ));
+    let corrupt = u32::from_le_bytes(require(
+        scrub_reply.payload.get(5..9).unwrap_or(&[]).try_into(),
+    ));
+    check(healthy >= 1 && corrupt == 0);
 }
 
 struct Children;
@@ -287,7 +367,7 @@ fn probe(tree: &Tree, sequence: u64) {
         registry,
         BIND,
         child(tree, OBSERVATORY).to_packed(),
-        OBSERVATORY_NAME,
+        OBSERVATORY_NAME.as_str().as_bytes(),
     );
     #[cfg(feature = "recovery")]
     send(
@@ -303,7 +383,12 @@ fn probe(tree: &Tree, sequence: u64) {
         child(tree, OBSERVATORY).to_packed(),
         b"Peer.Statistics",
     );
-    send(registry, LOOKUP, sequence, OBSERVATORY_NAME);
+    send(
+        registry,
+        LOOKUP,
+        sequence,
+        OBSERVATORY_NAME.as_str().as_bytes(),
+    );
 }
 
 #[cfg(feature = "swim")]
@@ -343,8 +428,25 @@ fn announce(tree: &Tree, parent: LocalAddress, sequence: u64) {
 fn genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
     #[cfg(any(feature = "remote", feature = "swim"))]
     let mut tree = supervise(&[REGISTRY, OBSERVATORY, discovery::APPLICATION]);
-    #[cfg(not(any(feature = "remote", feature = "swim")))]
-    let mut tree = supervise(&[REGISTRY, OBSERVATORY, PING]);
+    #[cfg(all(
+        not(any(feature = "remote", feature = "swim")),
+        any(feature = "discovery", feature = "recovery")
+    ))]
+    let mut tree = supervise(&[REGISTRY, OBSERVATORY]);
+    #[cfg(not(any(
+        feature = "remote",
+        feature = "swim",
+        feature = "discovery",
+        feature = "recovery"
+    )))]
+    let mut tree = supervise(&[REGISTRY, OBSERVATORY, MULE, PING]);
+    #[cfg(not(any(
+        feature = "remote",
+        feature = "swim",
+        feature = "discovery",
+        feature = "recovery"
+    )))]
+    smoke_test_mule(child(&tree, MULE), record);
     #[cfg(feature = "swim")]
     let mut spawns = spawning::Supervisor::default();
     let mut sequence = 1u64;
@@ -504,6 +606,7 @@ pub(super) fn run() -> ! {
                 check(service.handle(&message).is_some());
             }
         }
+        protocol::MULE => mule_service::run(fail),
         _ => fail(),
     }
 }

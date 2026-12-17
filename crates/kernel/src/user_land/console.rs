@@ -1,4 +1,5 @@
 //! The kernel steward owns the EL0 root. User service policy stays at EL0.
+mod disk;
 #[cfg(feature = "ethernet")]
 mod ethernet;
 #[cfg(feature = "discovery")]
@@ -59,13 +60,7 @@ fn start_system(owner: LocalAddress) -> LocalAddress {
 }
 
 // Signed membership and application frames can fill an Ethernet payload.
-const STEWARD_RECORD_BYTES: usize = if cfg!(any(feature = "remote", feature = "swim")) {
-    1500
-} else if cfg!(feature = "discovery") {
-    256
-} else {
-    24
-};
+const STEWARD_RECORD_BYTES: usize = 1500;
 
 extern "C" fn supervise() -> ! {
     let owner =
@@ -73,6 +68,7 @@ extern "C" fn supervise() -> ! {
     information!(EarlyConsole, "Kernel Steward started as {owner}");
     #[cfg(feature = "ethernet")]
     let mut network = ethernet::Network::new();
+    let mut disk = disk::Disk::new();
     let system = start_system(owner);
     #[cfg(feature = "swim")]
     {
@@ -120,6 +116,11 @@ extern "C" fn supervise() -> ! {
         let mask = processor::mask_interrupts();
         let mut record = [0u8; STEWARD_RECORD_BYTES];
         let delivery = kernel_inbox::receive(&mut record);
+        if let Some((metadata, length)) = delivery {
+            if disk.handle(owner, metadata, &record[..length]) {
+                continue;
+            }
+        }
         processor::restore_interrupts(mask);
         #[cfg(feature = "discovery")]
         if let Some((metadata, length)) = &delivery {

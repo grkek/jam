@@ -10,6 +10,7 @@ publish.workspace = true
 foundation.workspace = true
 runtime.workspace = true
 strand.workspace = true
+mule-service = { path = "../mule" }
 registry = { path = "../registry" }
 observatory = { path = "../observatory" }
 distribution = { path = "../distribution", optional = true }

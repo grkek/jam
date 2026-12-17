@@ -95,14 +95,14 @@ pub enum SpawnError {
 
 /// Limits for one executor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExecutorConfig {
+pub struct ExecutorConfiguration {
     /// Most strands alive at once.
     pub strand_limit: usize,
     /// Most messages for other actors waiting to be sent.
     pub outbox_limit: usize,
 }
 
-impl Default for ExecutorConfig {
+impl Default for ExecutorConfiguration {
     fn default() -> Self {
         Self {
             strand_limit: 65_536,
@@ -201,7 +201,7 @@ struct Shared {
     overflowed: VecDeque<StrandAddress>,
     now: u64,
     live: usize,
-    config: ExecutorConfig,
+    config: ExecutorConfiguration,
 }
 
 impl Shared {
@@ -402,7 +402,7 @@ pub struct Executor {
 impl Executor {
     /// An executor with no strands.
     #[must_use]
-    pub fn new(config: ExecutorConfig) -> Self {
+    pub fn new(config: ExecutorConfiguration) -> Self {
         Self {
             shared: Rc::new(RefCell::new(Shared {
                 cells: Vec::new(),
@@ -861,7 +861,7 @@ mod tests {
     }
 
     fn executor() -> Executor {
-        Executor::new(ExecutorConfig::default())
+        Executor::new(ExecutorConfiguration::default())
     }
 
     fn run_to_idle(executor: &mut Executor, now: u64) -> Slice {
@@ -1222,9 +1222,9 @@ mod tests {
 
     #[test]
     fn messages_for_other_actors_queue_in_the_outbox_up_to_its_limit() {
-        let mut executor = Executor::new(ExecutorConfig {
+        let mut executor = Executor::new(ExecutorConfiguration {
             outbox_limit: 2,
-            ..ExecutorConfig::default()
+            ..ExecutorConfiguration::default()
         });
         let results = Rc::new(RefCell::new(Vec::new()));
         let strand_results = Rc::clone(&results);
@@ -1253,9 +1253,9 @@ mod tests {
 
     #[test]
     fn the_strand_limit_is_enforced_and_released() {
-        let mut executor = Executor::new(ExecutorConfig {
+        let mut executor = Executor::new(ExecutorConfiguration {
             strand_limit: 2,
-            ..ExecutorConfig::default()
+            ..ExecutorConfiguration::default()
         });
         let park = |context: StrandContext| async move {
             context.receive(Selector::ANY).await;

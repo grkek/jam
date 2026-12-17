@@ -17,10 +17,9 @@ use crate::{
         table::with_control_block,
     },
     architecture::aarch64::{
-        early_console::EarlyConsole, exceptions::TrapFrame,
-        memory_management_unit::actor_slot_ceiling, power_interface::halt_machine,
+        exceptions::TrapFrame, memory_management_unit::actor_slot_ceiling,
+        power_interface::halt_machine,
     },
-    information,
     memory::user_copy::{copy_from_actor, copy_to_actor},
     messaging::delivery::{deliver_from_syscall as deliver_message, release_message},
     scheduling::{
@@ -28,6 +27,10 @@ use crate::{
         scheduler::pick_next_after_wait,
     },
 };
+
+#[cfg(debug_assertions)]
+use crate::{architecture::aarch64::early_console::EarlyConsole, information};
+
 use foundation::{
     address::LocalAddress,
     messaging::{
@@ -146,6 +149,18 @@ pub fn tell_actor(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
                 .ok_or(SystemCallStatus::InvalidUserMemory)?;
             copy_from_actor(space, pointer, bytes)
         })?;
+
+        #[cfg(debug_assertions)]
+        information!(
+            EarlyConsole,
+            "Message: {address} to {destination}, tag: {tag}, correlation: {correlation}, length: {length}, bytes: {bytes:?}",
+            address = address,
+            destination = destination,
+            tag = tag,
+            correlation = correlation,
+            length = length,
+            bytes = bytes,
+        );
 
         deliver_message(
             destination,

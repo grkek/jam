@@ -1,0 +1,16 @@
+[package]
+name = "mule-service"
+description = "Supervised EL0 storage service wrapping the Mule copy-on-write filesystem."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+foundation.workspace = true
+mule.workspace = true
+runtime.workspace = true
+strand.workspace = true
+
+[lints]
+workspace = true

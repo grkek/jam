@@ -19,7 +19,7 @@ use runtime::{
 };
 use strand::{
     address::{Envelope, StrandAddress},
-    executor::{Executor, ExecutorConfig, Failure, Slice, StrandOptions},
+    executor::{Executor, ExecutorConfiguration, Failure, Slice, StrandOptions},
     mailbox::Selector,
 };
 
@@ -77,7 +77,7 @@ fn drain_pongs(
 }
 
 fn run_ping(genesis_actor: LocalAddress, record_buffer: &mut [u8]) -> ! {
-    let mut executor = Executor::new(ExecutorConfig {
+    let mut executor = Executor::new(ExecutorConfiguration {
         strand_limit: STRAND_LIMIT,
         outbox_limit: OUTBOX_CAPACITY,
     });

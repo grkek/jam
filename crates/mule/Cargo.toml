@@ -1,0 +1,10 @@
+[package]
+name = "mule"
+description = "Copy-on-write, compress-by-default, self-maintaining filesystem core for JAM."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -16,6 +16,7 @@ bench = false
 foundation.workspace = true
 pl011_console = { path = "../../services/drivers/pl011_console" }
 virtio_network = { path = "../../services/drivers/virtio_network", optional = true }
+virtio_block = { path = "../../services/drivers/virtio_block" }
 
 [features]
 remote = ["ethernet"]
