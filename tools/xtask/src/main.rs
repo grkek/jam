@@ -13,7 +13,7 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::{Command, ExitCode}
 };
 
 /// Rust target the kernel and every actor are built for.
@@ -109,6 +109,8 @@ struct Options {
     swim: bool,
     /// Number of networked QEMU `virt` instances to launch for `run --board virtual`.
     scale: Option<usize>,
+    /// Stop a `--scale` cluster run after this many seconds.
+    duration: Option<std::time::Duration>,
 }
 
 impl Options {
@@ -139,6 +141,17 @@ fn parse_options(arguments: &[String]) -> Result<Options, String> {
     let mut remaining = arguments.iter();
     while let Some(argument) = remaining.next() {
         match argument.as_str() {
+            "--duration" => {
+                let seconds = remaining
+                    .next()
+                    .ok_or("--duration needs a number of seconds")?
+                    .parse::<u64>()
+                    .map_err(|_| "invalid duration in seconds")?;
+                if seconds == 0 {
+                    return Err("--duration expects at least 1 second".into());
+                }
+                options.duration = Some(std::time::Duration::from_secs(seconds));
+            }
             "--release" => options.release = true,
             "--scale" => {
                 let count = remaining
@@ -431,11 +444,7 @@ fn build_board(root: &Path, board: Board, options: &Options) -> Result<PathBuf, 
 
 /// Builds Genesis and verifies that the ELF needed by the kernel exists.
 fn build_genesis(root: &Path, options: &Options) -> Result<(), String> {
-    let features: &[&str] = if options.swim {
-        &[SWIM_FEATURE]
-    } else {
-        &[]
-    };
+    let features: &[&str] = if options.swim { &[SWIM_FEATURE] } else { &[] };
 
     run_checked(
         &mut cargo_build(root, "genesis", options, features),
@@ -492,7 +501,7 @@ fn run_virtual(root: &Path, options: &Options) -> Result<(), String> {
         };
         let output = build_board(root, Board::Virtual, &cluster_options)?;
         #[cfg(unix)]
-        return scale::run_cluster(root, &output, count);
+        return scale::run_cluster(root, &output, count, options.duration);
         #[cfg(not(unix))]
         return Err("--scale requires a Unix host".into());
     }

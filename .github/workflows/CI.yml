@@ -108,7 +108,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo xtask run --scale 8 --board virtual 2>&1 | tee network-scale.log
+          cargo xtask run --scale 8 --board virtual --duration 15 2>&1 | tee network-scale.log
 
       - name: Upload log
         if: always()

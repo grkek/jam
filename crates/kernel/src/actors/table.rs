@@ -236,20 +236,11 @@ fn map_error(error: UserMapError) -> SpawnError {
 /// Builds the address space for `image`.
 ///
 /// The private value depends on the slot, so this runs after a slot has been found.
-fn build_image(
-    image: &Image<'_>,
-    private_value: u64,
-    name: Name,
-) -> Result<PreparedImage, SpawnError> {
+fn build_image(image: &Image<'_>, private_value: u64) -> Result<PreparedImage, SpawnError> {
     match *image {
         Image::Elf(program) => {
             let (address_space, entry_point) = with_frame_allocator(|frames| {
-                build_elf_user_address_space(
-                    frames,
-                    private_value,
-                    program,
-                    name == foundation::user_land::SYSTEM_STEWARD,
-                )
+                build_elf_user_address_space(frames, private_value, program)
             })
             .ok_or(SpawnError::OutOfMemory)?
             .map_err(map_error)?;
@@ -321,7 +312,7 @@ pub fn enqueue(actor: Actor<'_>) -> Result<LocalAddress, SpawnError> {
         assert!(control_block.kernel_stack.is_none());
         assert!(!control_block.queued && control_block.pending_message_releases == 0);
 
-        let prepared = match build_image(&image, slot_index as u64 * PRIVATE_VALUE_STRIDE, name) {
+        let prepared = match build_image(&image, slot_index as u64 * PRIVATE_VALUE_STRIDE) {
             Ok(prepared) => prepared,
             Err(spawn_error) => {
                 drop(control_block);

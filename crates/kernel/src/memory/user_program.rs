@@ -23,22 +23,9 @@ const ELF_VERSION_INDEX: usize = 6;
 const PAGE_SIZE: u64 = PAGE_BYTE_COUNT as u64;
 const USER_VIRTUAL_ADDRESS_LIMIT: u64 = 1 << 39;
 const ELF_USER_STACK_TOP: usize = 0x0000_007f_ffff_1000;
-
-// The networked System Steward alone performs ML-DSA operations. Other remote
-// actors retain their earlier stack budget for messaging and supervision.
-fn stack_page_count(system_steward: bool) -> usize {
-    if cfg!(feature = "swim") && system_steward {
-        192
-    } else if cfg!(feature = "swim") {
-        20
-    } else if cfg!(feature = "remote") && system_steward {
-        128
-    } else if cfg!(feature = "remote") {
-        12
-    } else {
-        4
-    }
-}
+const ELF_USER_STACK_BYTE_COUNT: usize = 512 * 1024; // 512 KiB
+const ELF_USER_STACK_PAGE_COUNT: usize = ELF_USER_STACK_BYTE_COUNT.div_ceil(PAGE_BYTE_COUNT);
+const ELF_USER_STACK_GUARD_PAGE_COUNT: usize = 1;
 
 const ELF_CLASS_64: u8 = 2;
 const ELF_DATA_LITTLE_ENDIAN: u8 = 1;
@@ -224,8 +211,16 @@ fn validate_elf(program: &[u8], stack_start: usize) -> Result<ElfHeader, UserMap
         return Err(invalid_region());
     }
 
-    let stack_start = stack_start as u64;
+    // Reserve one unmapped guard page immediately below the stack so any overflow
+    // triggers a clean translation fault instead of touching adjacent ELF segments.
+    let guard_bytes = (ELF_USER_STACK_GUARD_PAGE_COUNT as u64)
+        .checked_mul(PAGE_SIZE)
+        .ok_or_else(invalid_region)?;
+    let protected_stack_start = (stack_start as u64)
+        .checked_sub(guard_bytes)
+        .ok_or_else(invalid_region)?;
     let stack_end = ELF_USER_STACK_TOP as u64;
+
     let mut found_loadable_segment = false;
     let mut entry_is_file_backed_executable = false;
 
@@ -280,7 +275,12 @@ fn validate_elf(program: &[u8], stack_start: usize) -> Result<ElfHeader, UserMap
             .ok_or_else(invalid_region)?;
         if segment.virtual_address < PAGE_SIZE
             || segment_end > USER_VIRTUAL_ADDRESS_LIMIT
-            || intervals_overlap(segment.virtual_address, segment_end, stack_start, stack_end)
+            || intervals_overlap(
+                segment.virtual_address,
+                segment_end,
+                protected_stack_start,
+                stack_end,
+            )
         {
             return Err(invalid_region());
         }
@@ -470,14 +470,12 @@ pub fn build_elf_user_address_space(
     frame_allocator: &mut FrameAllocator,
     private_initial_value: u64,
     program: &[u8],
-    system_steward: bool,
 ) -> Result<(AddressSpace, u64), UserMapError> {
-    let stack_pages = stack_page_count(system_steward);
-    let stack_start = ELF_USER_STACK_TOP - stack_pages * PAGE_BYTE_COUNT;
+    let stack_start = ELF_USER_STACK_TOP - ELF_USER_STACK_PAGE_COUNT * PAGE_BYTE_COUNT;
     let header = validate_elf(program, stack_start)?;
 
     // Fail early on a clearly oversized image. Page tables need frames too, so this is a floor.
-    let mut requested_page_count = 1 + stack_pages as u64; // private page + stack
+    let mut requested_page_count = 1 + ELF_USER_STACK_PAGE_COUNT as u64; // private page + stack
     for index in 0..usize::from(header.program_header_count) {
         let segment = read_program_header(program, &header, index)?;
         if segment.segment_type != PROGRAM_HEADER_TYPE_LOAD || segment.memory_size == 0 {
