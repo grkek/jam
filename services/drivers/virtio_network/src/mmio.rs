@@ -24,8 +24,8 @@ const DRIVER: u32 = 2;
 const VERSION_1: u32 = 1; // bit 32 in the high feature word
 const MAC: u32 = 1 << 5;
 const STATUS: usize = 0x70;
-const FEATURES_OK: u32 = 8;
-const DRIVER_OK: u32 = 4;
+const FEATURES_OKAY: u32 = 8;
+const DRIVER_OKAY: u32 = 4;
 const QUEUE_SIZE: u16 = 8;
 const AVAILABLE: usize = 128;
 const USED: usize = 256;
@@ -203,8 +203,8 @@ fn negotiate(
     registers.write(DRIVER_FEATURES, features);
     registers.write(DRIVER_FEATURES_SELECT, 1);
     registers.write(DRIVER_FEATURES, VERSION_1);
-    registers.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK);
-    if registers.read(STATUS) & FEATURES_OK == 0 {
+    registers.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OKAY);
+    if registers.read(STATUS) & FEATURES_OKAY == 0 {
         return Err("VirtIO negotiation failed");
     }
     Ok(registers)
@@ -227,7 +227,7 @@ pub unsafe fn boot_entropy(
     let registers = negotiate(base, stride, count, 4, 0)?;
     let page = &raw mut ENTROPY_PAGE;
     let mut queue = Queue::configure(registers, 0, page, physical(page as usize))?;
-    registers.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK);
+    registers.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OKAY | DRIVER_OKAY);
     let mut seed = [0; 32];
     let mut rest = seed.as_mut_slice();
     while !rest.is_empty() {
@@ -303,7 +303,7 @@ impl Interface {
         let tx = &raw mut TRANSMIT_PAGE;
         let mut receive = Queue::configure(registers, 0, rx, physical(rx as usize))?;
         let transmit = Queue::configure(registers, 1, tx, physical(tx as usize))?;
-        registers.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK);
+        registers.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OKAY | DRIVER_OKAY);
         receive.post(registers, RECEIVE_LENGTH);
         Ok(Self {
             registers,

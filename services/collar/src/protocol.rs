@@ -51,7 +51,7 @@ pub const COMPACT_RESULT: Tag = Tag::new(PROTOCOL, 0x86);
 pub const MANIFEST_RESULT: Tag = Tag::new(PROTOCOL, 0x87);
 
 /// Operation succeeded.
-pub const STATUS_OK: u8 = 0;
+pub const STATUS_OKAY: u8 = 0;
 /// Request payload was malformed or exceeded supported limits.
 pub const STATUS_INVALID_REQUEST: u8 = 1;
 /// Requested file or snapshot was not found.

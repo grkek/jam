@@ -1,5 +1,5 @@
 [package]
-name = "mule-service"
+name = "collar"
 description = "Supervised EL0 storage service wrapping the Mule copy-on-write filesystem."
 version.workspace = true
 edition.workspace = true

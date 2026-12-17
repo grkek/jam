@@ -153,13 +153,12 @@ pub fn tell_actor(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
         #[cfg(debug_assertions)]
         information!(
             EarlyConsole,
-            "Message: {address} to {destination}, tag: {tag}, correlation: {correlation}, length: {length}, bytes: {bytes:?}",
+            "Message: {address} to {destination}, tag: {tag}, correlation: {correlation}, length: {length}",
             address = address,
             destination = destination,
             tag = tag,
             correlation = correlation,
-            length = length,
-            bytes = bytes,
+            length = length
         );
 
         deliver_message(

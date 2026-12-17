@@ -10,19 +10,20 @@ publish.workspace = true
 foundation.workspace = true
 runtime.workspace = true
 strand.workspace = true
-mule-service = { path = "../mule" }
+collar = { path = "../collar" }
 registry = { path = "../registry" }
 observatory = { path = "../observatory" }
-distribution = { path = "../distribution", optional = true }
+distribution = { path = "../distribution", features = ["secure-session"] }
 
 [[bin]]
 name = "genesis"
 path = "src/main.rs" # Or "src/bin/genesis.rs" if your binary entry point is there
 
 [features]
-remote = ["discovery", "runtime/remote", "distribution/secure-session"]
-swim = ["discovery","runtime/placement","distribution/secure-session"]
-discovery = ["dep:distribution"]
+default = ["swim"]
+remote = ["discovery"]
+swim = ["discovery", "runtime/placement"]
+discovery = []
 benchmark = []
 stress = []
 recovery = ["observatory/recovery"]

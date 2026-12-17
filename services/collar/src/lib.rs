@@ -207,54 +207,54 @@ mod tests {
 
         let write_reply = service.handle(protocol::WRITE, &write_payload);
         assert_eq!(write_reply.tag, protocol::RESULT);
-        assert_eq!(write_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(write_reply.payload[0], protocol::STATUS_OKAY);
 
         let commit_reply = service.handle(protocol::COMMIT, &[]);
         assert_eq!(commit_reply.tag, protocol::RESULT);
-        assert_eq!(commit_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(commit_reply.payload[0], protocol::STATUS_OKAY);
 
         let read_reply = service.handle(protocol::READ, b"hello.txt");
         assert_eq!(read_reply.tag, protocol::DATA);
-        assert_eq!(read_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(read_reply.payload[0], protocol::STATUS_OKAY);
         assert_eq!(&read_reply.payload[1..], text.as_slice());
 
         let stat_reply = service.handle(protocol::STAT, b"hello.txt");
         assert_eq!(stat_reply.tag, protocol::INFO);
-        assert_eq!(stat_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(stat_reply.payload[0], protocol::STATUS_OKAY);
 
         let list_reply = service.handle(protocol::LIST, &[]);
         assert_eq!(list_reply.tag, protocol::LIST_RESULT);
-        assert_eq!(list_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(list_reply.payload[0], protocol::STATUS_OKAY);
 
         let scrub_reply = service.handle(protocol::SCRUB, &[]);
         assert_eq!(scrub_reply.tag, protocol::SCRUB_RESULT);
-        assert_eq!(scrub_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(scrub_reply.payload[0], protocol::STATUS_OKAY);
         let corrupt = u32::from_le_bytes(scrub_reply.payload[5..9].try_into().unwrap());
         assert_eq!(corrupt, 0);
 
         let snap_reply = service.handle(protocol::SNAPSHOT, b"snap1");
         assert_eq!(snap_reply.tag, protocol::RESULT);
-        assert_eq!(snap_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(snap_reply.payload[0], protocol::STATUS_OKAY);
 
         let snaps_reply = service.handle(protocol::LIST_SNAPSHOTS, &[]);
         assert_eq!(snaps_reply.tag, protocol::LIST_RESULT);
-        assert_eq!(snaps_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(snaps_reply.payload[0], protocol::STATUS_OKAY);
 
         let prefix_reply = service.handle(protocol::LIST_PREFIX, b"hel");
         assert_eq!(prefix_reply.tag, protocol::LIST_RESULT);
-        assert_eq!(prefix_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(prefix_reply.payload[0], protocol::STATUS_OKAY);
 
         let manifest_reply = service.handle(protocol::MANIFEST, &[]);
         assert_eq!(manifest_reply.tag, protocol::MANIFEST_RESULT);
-        assert_eq!(manifest_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(manifest_reply.payload[0], protocol::STATUS_OKAY);
 
         let restore_reply = service.handle(protocol::RESTORE_SNAPSHOT, b"snap1");
         assert_eq!(restore_reply.tag, protocol::RESULT);
-        assert_eq!(restore_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(restore_reply.payload[0], protocol::STATUS_OKAY);
 
         let del_snap_reply = service.handle(protocol::DELETE_SNAPSHOT, b"snap1");
         assert_eq!(del_snap_reply.tag, protocol::RESULT);
-        assert_eq!(del_snap_reply.payload[0], protocol::STATUS_OK);
+        assert_eq!(del_snap_reply.payload[0], protocol::STATUS_OKAY);
 
         let (_reclaimed, healthy, corrupt_count) = service.maintain_once();
         assert!(healthy >= 1);

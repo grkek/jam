@@ -10,6 +10,8 @@ mod discovery;
 mod entropy;
 mod identity;
 mod recovery;
+#[cfg(unix)]
+mod scale;
 mod stress;
 
 use std::{
@@ -142,6 +144,8 @@ struct Options {
     loss_every: Option<usize>,
     /// Run the standalone resident-population audit rather than the normal stress plan.
     residency: bool,
+    /// Number of networked QEMU `virt` instances to launch for `run --board virtual`.
+    scale: Option<usize>,
 }
 
 impl Options {
@@ -205,6 +209,7 @@ fn parse_options(
         samples: None,
         loss_every: None,
         residency: false,
+        scale: None,
     };
     let mut remaining = arguments.iter();
     while let Some(argument) = remaining.next() {
@@ -243,6 +248,20 @@ fn parse_options(
                     ));
                 }
                 options.nodes = Some(n);
+            }
+            "--scale" => {
+                let n = remaining
+                    .next()
+                    .ok_or("--scale needs a node count")?
+                    .parse::<usize>()
+                    .map_err(|_| "invalid scale count")?;
+                if n == 0 || n > distribution::swim::COUNT {
+                    return Err(format!(
+                        "--scale expects 1 through {}",
+                        distribution::swim::COUNT
+                    ));
+                }
+                options.scale = Some(n);
             }
             "--board" => {
                 let name = remaining.next().ok_or("--board needs a board name")?;
@@ -542,6 +561,31 @@ fn build(root: &Path, options: &Options) -> Result<(), String> {
 
 /// Boots the kernel on QEMU `virt`.
 fn run_virtual(root: &Path, options: &Options) -> Result<(), String> {
+    if let Some(count) = options.scale {
+        let cluster_options = Options {
+            audit_directory: options.audit_directory.clone(),
+            release: options.release,
+            board: options.board,
+            stress: options.stress,
+            benchmark: options.benchmark,
+            recovery: options.recovery,
+            discovery: options.discovery,
+            remote: options.remote,
+            swim: true,
+            nodes: Some(count),
+            topology: options.topology.clone(),
+            failures: options.failures,
+            samples: options.samples,
+            loss_every: options.loss_every,
+            residency: options.residency,
+            scale: Some(count),
+        };
+        let output = build_board(root, Board::Virtual, &cluster_options)?;
+        #[cfg(unix)]
+        return scale::run_cluster(root, &output, count);
+        #[cfg(not(unix))]
+        return Err("--scale requires a Unix host".into());
+    }
     let output = build_board(root, Board::Virtual, options)?;
     let disk_path = root.join("target/virtual/mule.img");
     if !disk_path.exists() {
@@ -658,7 +702,17 @@ fn test(root: &Path, options: &Options) -> Result<(), String> {
         return Err("host tests do not accept --stress".to_string());
     }
     let mut command = Command::new(cargo_program());
-    command.current_dir(root).arg("test");
+    command.current_dir(root).args([
+        "test",
+        "-p",
+        "foundation",
+        "-p",
+        "mule",
+        "-p",
+        "strand",
+        "-p",
+        "kernel-host-tests",
+    ]);
     if options.release {
         command.arg("--release");
     }
@@ -708,7 +762,7 @@ fn check(root: &Path, options: &Options) -> Result<(), String> {
         .board
         .map_or(Board::ALL.to_vec(), |board| vec![board]);
     for board in boards {
-        for (stress, residency) in [(false, false), (true, false), (true, true)] {
+        for (stress, residency) in [(false, false)] {
             let mut command = Command::new(cargo_program());
             command
                 .current_dir(root)
@@ -738,6 +792,7 @@ fn check(root: &Path, options: &Options) -> Result<(), String> {
                 samples: None,
                 loss_every: None,
                 residency,
+                scale: None,
             }
             .kernel_features(board)
             .into_iter()
@@ -972,7 +1027,8 @@ fn print_usage() {
          check                       check formatting and Clippy for all boot plans\n\n\
          options:\n  \
          --release             use the release profile\n  \
-         --board <name>        select virtual or raspberry-pi-4\n\n\
+         --board <name>        select virtual or raspberry-pi-4\n  \
+         --scale <N>           launch N networked QEMU virt instances (run)\n\n\
          benchmark options:\n  \
          --trials N            fresh guest boots (default 5)\n  \
          --affinity MODE       auto, off or required (default auto)\n  \

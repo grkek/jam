@@ -114,7 +114,7 @@ impl<Device: BlockDevice> Service<Device> {
                     self.dirty_operations = self.dirty_operations.saturating_add(1);
                 }
                 let mut body = Vec::with_capacity(17);
-                body.push(protocol::STATUS_OK);
+                body.push(protocol::STATUS_OKAY);
                 body.extend_from_slice(
                     &u32::try_from(stats.logical_bytes)
                         .unwrap_or(u32::MAX)
@@ -155,7 +155,7 @@ impl<Device: BlockDevice> Service<Device> {
                     return status_reply(protocol::STATUS_TOO_LARGE);
                 }
                 let mut body = Vec::with_capacity(bytes.len().saturating_add(1));
-                body.push(protocol::STATUS_OK);
+                body.push(protocol::STATUS_OKAY);
                 body.extend_from_slice(&bytes);
                 Reply {
                     tag: protocol::DATA,
@@ -176,7 +176,7 @@ impl<Device: BlockDevice> Service<Device> {
         match self.store.delete_file(name) {
             Ok(()) => {
                 self.dirty_operations = self.dirty_operations.saturating_add(1);
-                status_reply(protocol::STATUS_OK)
+                status_reply(protocol::STATUS_OKAY)
             }
             Err(error) => status_reply(protocol::status_from_error(error)),
         }
@@ -192,7 +192,7 @@ impl<Device: BlockDevice> Service<Device> {
         match self.store.stat(name) {
             Ok(info) => {
                 let mut body = Vec::with_capacity(29);
-                body.push(protocol::STATUS_OK);
+                body.push(protocol::STATUS_OKAY);
                 body.extend_from_slice(&info.logical_bytes.to_le_bytes());
                 body.extend_from_slice(&info.stored_bytes.to_le_bytes());
                 body.extend_from_slice(
@@ -237,7 +237,7 @@ impl<Device: BlockDevice> Service<Device> {
             Ok(file_count) => {
                 self.dirty_operations = self.dirty_operations.saturating_add(1);
                 let mut body = Vec::with_capacity(5);
-                body.push(protocol::STATUS_OK);
+                body.push(protocol::STATUS_OKAY);
                 body.extend_from_slice(
                     &u32::try_from(file_count).unwrap_or(u32::MAX).to_le_bytes(),
                 );
@@ -257,7 +257,7 @@ impl<Device: BlockDevice> Service<Device> {
         match self.store.restore_snapshot(name) {
             Ok(()) => {
                 self.dirty_operations = self.dirty_operations.saturating_add(1);
-                status_reply(protocol::STATUS_OK)
+                status_reply(protocol::STATUS_OKAY)
             }
             Err(error) => status_reply(protocol::status_from_error(error)),
         }
@@ -270,7 +270,7 @@ impl<Device: BlockDevice> Service<Device> {
         match self.store.delete_snapshot(name) {
             Ok(()) => {
                 self.dirty_operations = self.dirty_operations.saturating_add(1);
-                status_reply(protocol::STATUS_OK)
+                status_reply(protocol::STATUS_OKAY)
             }
             Err(error) => status_reply(protocol::status_from_error(error)),
         }
@@ -279,7 +279,7 @@ impl<Device: BlockDevice> Service<Device> {
     fn handle_manifest(&self) -> Reply {
         let entries = self.store.export_manifest();
         let mut body = Vec::new();
-        body.push(protocol::STATUS_OK);
+        body.push(protocol::STATUS_OKAY);
         body.extend_from_slice(
             &u32::try_from(entries.len())
                 .unwrap_or(u32::MAX)
@@ -309,7 +309,7 @@ impl<Device: BlockDevice> Service<Device> {
             Ok(generation) => {
                 self.dirty_operations = 0;
                 let mut body = Vec::with_capacity(9);
-                body.push(protocol::STATUS_OK);
+                body.push(protocol::STATUS_OKAY);
                 body.extend_from_slice(&generation.to_le_bytes());
                 Reply {
                     tag: protocol::RESULT,
@@ -323,7 +323,7 @@ impl<Device: BlockDevice> Service<Device> {
     fn handle_scrub(&self) -> Reply {
         let report = self.store.scrub();
         let mut body = Vec::with_capacity(9);
-        body.push(protocol::STATUS_OK);
+        body.push(protocol::STATUS_OKAY);
         body.extend_from_slice(
             &u32::try_from(report.healthy_extents)
                 .unwrap_or(u32::MAX)
@@ -349,7 +349,7 @@ impl<Device: BlockDevice> Service<Device> {
         match self.store.compact_step(threshold) {
             Ok(report) => {
                 let mut body = Vec::with_capacity(18);
-                body.push(protocol::STATUS_OK);
+                body.push(protocol::STATUS_OKAY);
                 if let Some(segment) = report.reclaimed_segment {
                     body.push(1);
                     body.extend_from_slice(&segment.to_le_bytes());
@@ -375,7 +375,7 @@ impl<Device: BlockDevice> Service<Device> {
 
 fn encode_name_list(names: &[String]) -> Reply {
     let mut body = Vec::new();
-    body.push(protocol::STATUS_OK);
+    body.push(protocol::STATUS_OKAY);
     body.extend_from_slice(&u32::try_from(names.len()).unwrap_or(u32::MAX).to_le_bytes());
     for name in names {
         let bytes = name.as_bytes();
