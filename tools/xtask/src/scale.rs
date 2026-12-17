@@ -19,8 +19,9 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::mpsc::{self, RecvTimeoutError},
     thread,
+    time::{Duration, Instant},
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -290,6 +291,13 @@ fn spawn_guest(
         .map_err(|e| format!("failed to spawn QEMU node {index}: {e}"))
 }
 
+fn shutdown_guests(guests: &mut [Child]) {
+    for guest in guests.iter_mut() {
+        let _ = guest.kill();
+        let _ = guest.wait();
+    }
+}
+
 fn spawn_readers(index: usize, guest: &mut Child, mut sock: UnixStream, tx: mpsc::SyncSender<Event>) {
     if let Some(stdout) = guest.stdout.take() {
         let tx_serial = tx.clone();
@@ -328,7 +336,12 @@ fn send_frame(sock: &mut UnixStream, frame: &[u8]) {
 /// Boots `count` interconnected QEMU `virt` instances with shared L2 hub switching,
 /// VirtIO RNG entropy, per-node Mule disk images, and boot-time `JM\x03\x00`
 /// identity provisioning once all nodes reach `Userland ready:`.
-pub fn run_cluster(root: &Path, output: &Path, count: usize) -> Result<(), String> {
+pub fn run_cluster(
+    root: &Path,
+    output: &Path,
+    count: usize,
+    duration: Option<Duration>,
+) -> Result<(), String> {
     if count == 0 || count > MAX_NODES {
         return Err(format!("--scale must be between 1 and {MAX_NODES}"));
     }
@@ -363,14 +376,45 @@ pub fn run_cluster(root: &Path, output: &Path, count: usize) -> Result<(), Strin
     }
     drop(tx);
 
+    // Give slow CI runners up to 60s for all nodes to boot and provision; once provisioned,
+    // run for the requested `--duration`.
+    let mut deadline = duration.map(|_| Instant::now() + Duration::from_secs(60));
     let mut alive = count;
+    let mut result = Ok(());
+
     while alive > 0 {
-        let Ok(event) = rx.recv() else {
-            break;
+        let event = match deadline {
+            Some(limit) => {
+                let Some(remaining) = limit.checked_duration_since(Instant::now()) else {
+                    if !provisioned {
+                        result = Err("timed out waiting for all nodes to reach Userland ready".into());
+                    } else {
+                        println!(
+                            "xtask: completed {}s cluster run across {count} node(s)",
+                            duration.unwrap_or_default().as_secs()
+                        );
+                    }
+                    break;
+                };
+                match rx.recv_timeout(remaining) {
+                    Ok(event) => event,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            None => match rx.recv() {
+                Ok(event) => event,
+                Err(_) => break,
+            },
         };
+
         match event {
             Event::Serial(node, line) => {
                 println!("[node-{:02}] {line}", node + 1);
+                if line.contains("Fatal:") || line.contains("fault on core") {
+                    result = Err(format!("node-{:02} faulted: {line}", node + 1));
+                    break;
+                }
                 if !provisioned && line.contains("Userland ready:") {
                     if let Some(slot) = ready.get_mut(node) {
                         *slot = true;
@@ -378,17 +422,21 @@ pub fn run_cluster(root: &Path, output: &Path, count: usize) -> Result<(), Strin
                     if ready.iter().all(|done| *done) {
                         provisioned = true;
                         if count >= MINIMUM {
-                            provision_cluster(&mut guests)?;
+                            if let Err(err) = provision_cluster(&mut guests) {
+                                result = Err(err);
+                                break;
+                            }
                         } else {
                             println!(
                                 "xtask: skipping JM\\x03 provisioning ({count} < {MINIMUM} minimum nodes)"
                             );
                         }
+                        // Now that provisioning is complete, start the actual cluster run timer.
+                        deadline = duration.map(|d| Instant::now() + d);
                     }
                 }
             }
             Event::Frame(src, frame) => {
-                // Forward broadcasts to all peers, unicast to the addressed station MAC.
                 let dest = frame.get(0..6);
                 let is_broadcast = dest == Some(&[0xff; 6]);
                 for (dst, sock) in hubs.iter_mut().enumerate() {
@@ -404,13 +452,14 @@ pub fn run_cluster(root: &Path, output: &Path, count: usize) -> Result<(), Strin
             Event::Closed(node) => {
                 println!("[node-{:02}] exited", node + 1);
                 alive = alive.saturating_sub(1);
+                if duration.is_some() {
+                    result = Err(format!("node-{:02} exited early", node + 1));
+                    break;
+                }
             }
         }
     }
 
-    for mut guest in guests {
-        let _ = guest.kill();
-        let _ = guest.wait();
-    }
-    Ok(())
+    shutdown_guests(&mut guests);
+    result
 }
