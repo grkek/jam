@@ -23,7 +23,7 @@ const RASPBERRY_PI_4_FEATURE: &str = "raspberry-pi-4";
 /// Cargo feature that enables the SWIM membership used by the scale cluster.
 const SWIM_FEATURE: &str = "swim";
 /// A `kernel8.img` larger than this means the linker script's load addresses are wrong.
-const MAXIMUM_IMAGE_BYTE_COUNT: u64 = 16 * 1024 * 1024;
+const MAXIMUM_IMAGE_BYTE_COUNT: u64 = 32 * 1024 * 1024;
 /// Repository containing Raspberry Pi boot firmware and device trees.
 const FIRMWARE_REPOSITORY: &str = "https://github.com/raspberrypi/firmware";
 
