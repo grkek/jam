@@ -86,6 +86,17 @@ fn launch_network(
             + 1;
         arguments[cores] = if options.swim { "2" } else { "4" };
     }
+    let disk_path = output.join(format!("mule-node-{}.img", index + 1));
+    if !disk_path.exists() {
+        let file = std::fs::File::create(&disk_path)
+            .map_err(|e| format!("{}: {e}", disk_path.display()))?;
+        file.set_len(16 * 1024 * 1024)
+            .map_err(|e| format!("{}: {e}", disk_path.display()))?;
+    }
+    let drive_argument = format!(
+        "file={},format=raw,if=none,id=muledisk",
+        disk_path.display()
+    );
     let mut command = Command::new("qemu-system-aarch64");
     command
         .current_dir(output)
@@ -99,6 +110,10 @@ fn launch_network(
             "kernel.elf",
             "-global",
             "virtio-mmio.force-legacy=false",
+            "-drive",
+            &drive_argument,
+            "-device",
+            "virtio-blk-device,drive=muledisk",
             "-netdev",
         ])
         .arg(format!("socket,id=wire,fd={target}"))

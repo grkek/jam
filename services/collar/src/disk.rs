@@ -22,7 +22,7 @@ const BLOCK_INFO_REPLY: Tag = Tag::new(BLOCK_PROTOCOL, 0x81);
 const BLOCK_READ_REPLY: Tag = Tag::new(BLOCK_PROTOCOL, 0x82);
 const BLOCK_STATUS: Tag = Tag::new(BLOCK_PROTOCOL, 0x83);
 
-const STATUS_OK: u8 = 0;
+const STATUS_OKAY: u8 = 0;
 const REPLY_BUFFER_BYTES: usize = RECEIVED_HEADER_BYTE_COUNT + 1 + 512;
 
 /// Block device client communicating exclusively via JAM actor messages.
@@ -58,7 +58,7 @@ impl StewardDisk {
         )
         .map_err(|_| StorageError::InputOutputFailure)?;
 
-        if reply.payload.first() != Some(&STATUS_OK) || reply.payload.len() != 13 {
+        if reply.payload.first() != Some(&STATUS_OKAY) || reply.payload.len() != 13 {
             return Err(StorageError::InputOutputFailure);
         }
         let size_bytes: [u8; 4] = reply
@@ -133,7 +133,7 @@ impl BlockDevice for StewardDisk {
         )
         .map_err(|_| StorageError::InputOutputFailure)?;
 
-        if reply.payload.first() != Some(&STATUS_OK) {
+        if reply.payload.first() != Some(&STATUS_OKAY) {
             return Err(StorageError::InputOutputFailure);
         }
         let data = reply
@@ -173,7 +173,7 @@ impl BlockDevice for StewardDisk {
         )
         .map_err(|_| StorageError::InputOutputFailure)?;
 
-        if reply.payload.first() == Some(&STATUS_OK) {
+        if reply.payload.first() == Some(&STATUS_OKAY) {
             Ok(())
         } else {
             Err(StorageError::InputOutputFailure)
@@ -196,7 +196,7 @@ impl BlockDevice for StewardDisk {
         )
         .map_err(|_| StorageError::InputOutputFailure)?;
 
-        if reply.payload.first() == Some(&STATUS_OK) {
+        if reply.payload.first() == Some(&STATUS_OKAY) {
             Ok(())
         } else {
             Err(StorageError::InputOutputFailure)

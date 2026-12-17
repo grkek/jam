@@ -10,7 +10,7 @@ use core::{
     ptr::{read_volatile, write_volatile},
 };
 
-use super::{DEVICE_ID, RequestHeader, SECTOR_SIZE, STATUS_OK};
+use super::{DEVICE_ID, RequestHeader, SECTOR_SIZE, STATUS_OKAY};
 
 // Modern VirtIO MMIO register offsets in bytes.
 const MAGIC_VALUE: usize = 0x00;
@@ -37,8 +37,8 @@ const VIRTIO_MODERN_VERSION: u32 = 2;
 
 const STATUS_ACKNOWLEDGE: u32 = 1;
 const STATUS_DRIVER: u32 = 2;
-const STATUS_DRIVER_OK: u32 = 4;
-const STATUS_FEATURES_OK: u32 = 8;
+const STATUS_DRIVER_OKAY: u32 = 4;
+const STATUS_FEATURES_OKAY: u32 = 8;
 
 const FEATURE_VERSION_1_HIGH: u32 = 1;
 const FEATURE_FLUSH_LOW: u32 = 1 << 9;
@@ -165,9 +165,9 @@ impl VirtIOBlock {
         registers.write(DRIVER_FEATURES, FEATURE_VERSION_1_HIGH);
         registers.write(
             STATUS,
-            STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK,
+            STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OKAY,
         );
-        if registers.read(STATUS) & STATUS_FEATURES_OK == 0 {
+        if registers.read(STATUS) & STATUS_FEATURES_OKAY == 0 {
             return Err("VirtIO block feature negotiation failed");
         }
 
@@ -202,7 +202,7 @@ impl VirtIOBlock {
 
         registers.write(
             STATUS,
-            STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK,
+            STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OKAY | STATUS_DRIVER_OKAY,
         );
 
         Ok(Self {
@@ -332,7 +332,7 @@ impl VirtIOBlock {
                 if used == next {
                     barrier();
                     let status = read_volatile(self.page.byte_add(STATUS_OFFSET).cast::<u8>());
-                    return if status == STATUS_OK {
+                    return if status == STATUS_OKAY {
                         Ok(())
                     } else {
                         Err(BlockError::InputOutputFailure)

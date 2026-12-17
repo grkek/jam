@@ -22,7 +22,7 @@ const BLOCK_INFO_REPLY: Tag = Tag::new(BLOCK_PROTOCOL, 0x81);
 const BLOCK_READ_REPLY: Tag = Tag::new(BLOCK_PROTOCOL, 0x82);
 const BLOCK_STATUS: Tag = Tag::new(BLOCK_PROTOCOL, 0x83);
 
-const STATUS_OK: u8 = 0;
+const STATUS_OKAY: u8 = 0;
 const STATUS_ERROR: u8 = 1;
 
 pub(super) struct Disk(VirtIOBlock);
@@ -67,7 +67,7 @@ impl Disk {
         match metadata.tag {
             BLOCK_INFO => {
                 let mut reply = [0_u8; 13];
-                reply[0] = STATUS_OK;
+                reply[0] = STATUS_OKAY;
                 let block_size = u32::try_from(self.0.block_size()).unwrap_or(SECTOR_SIZE as u32);
                 reply[1..5].copy_from_slice(&block_size.to_le_bytes());
                 reply[5..13].copy_from_slice(&self.0.block_count().to_le_bytes());
@@ -85,7 +85,7 @@ impl Disk {
                 let sector = u64::from_le_bytes(sector_bytes);
                 let mut reply = [0_u8; 1 + SECTOR_SIZE];
                 if self.0.read_sector(sector, &mut reply[1..]).is_ok() {
-                    reply[0] = STATUS_OK;
+                    reply[0] = STATUS_OKAY;
                     let _ = tell_actor(metadata.sender, reply_meta(BLOCK_READ_REPLY), &reply);
                 } else {
                     let _ = tell_actor(
@@ -106,7 +106,7 @@ impl Disk {
                 };
                 let sector = u64::from_le_bytes(sector_bytes);
                 let status = if self.0.write_sector(sector, data).is_ok() {
-                    STATUS_OK
+                    STATUS_OKAY
                 } else {
                     STATUS_ERROR
                 };
@@ -114,7 +114,7 @@ impl Disk {
             }
             BLOCK_SYNC => {
                 let status = if self.0.flush().is_ok() {
-                    STATUS_OK
+                    STATUS_OKAY
                 } else {
                     STATUS_ERROR
                 };

@@ -28,7 +28,7 @@ pub const REQUEST_WRITE: u32 = 1;
 pub const REQUEST_FLUSH: u32 = 4;
 
 /// `VirtIO` completion status indicating success.
-pub const STATUS_OK: u8 = 0;
+pub const STATUS_OKAY: u8 = 0;
 
 /// Wire header placed at the head of every `VirtIO` block descriptor chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

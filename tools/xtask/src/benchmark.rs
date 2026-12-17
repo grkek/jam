@@ -167,10 +167,33 @@ pub(super) fn launch_guest(
             .stdin(Stdio::piped());
     }
     match board {
-        Board::Virtual => command
-            .args(VIRTUAL_ARGUMENTS)
-            .args(["-nic", "none", "-kernel"])
-            .arg(output.join("kernel.elf")),
+        Board::Virtual => {
+            let disk_path = output.join("mule.img");
+            if !disk_path.exists() {
+                let file = std::fs::File::create(&disk_path)
+                    .map_err(|e| format!("{}: {e}", disk_path.display()))?;
+                file.set_len(16 * 1024 * 1024)
+                    .map_err(|e| format!("{}: {e}", disk_path.display()))?;
+            }
+            let drive_argument = format!(
+                "file={},format=raw,if=none,id=muledisk",
+                disk_path.display()
+            );
+            command
+                .args(VIRTUAL_ARGUMENTS)
+                .args([
+                    "-global",
+                    "virtio-mmio.force-legacy=false",
+                    "-drive",
+                    &drive_argument,
+                    "-device",
+                    "virtio-blk-device,drive=muledisk",
+                    "-nic",
+                    "none",
+                    "-kernel",
+                ])
+                .arg(output.join("kernel.elf"))
+        }
         Board::RaspberryPi4 => command
             .args([
                 "-M", "raspi4b", "-display", "none", "-serial", "null", "-kernel",
