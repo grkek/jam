@@ -1,3 +1,0 @@
-# Messaging
-
-To be written.

@@ -1,3 +1,0 @@
-# Scheduling
-
-To be written.

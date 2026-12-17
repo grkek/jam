@@ -1,3 +1,0 @@
-# Observability
-
-To be written.

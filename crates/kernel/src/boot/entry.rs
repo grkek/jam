@@ -372,15 +372,8 @@ fn initialise_user_land(conduit: Option<PowerStateCoordinationInterfaceConduit>)
     power_off_or_park(conduit)
 }
 
-/// Run a bounded measurement plan in place of normal user_land.
-#[cfg(feature = "benchmark")]
-fn initialise_user_land(conduit: Option<PowerStateCoordinationInterfaceConduit>) -> ! {
-    super::benchmark::run();
-    power_off_or_park(conduit)
-}
-
 /// Starts the current user land.
-#[cfg(not(any(feature = "stress", feature = "benchmark")))]
+#[cfg(not(any(feature = "stress")))]
 fn initialise_user_land(conduit: Option<PowerStateCoordinationInterfaceConduit>) -> ! {
     use crate::architecture::aarch64::processor::wait_for_event;
 
