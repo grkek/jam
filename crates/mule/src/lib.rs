@@ -25,7 +25,7 @@ pub use store::{
     CompactReport, CorruptExtent, FileInfo, Mule, MuleConfiguration, ScrubReport, WriteStats,
     normalize_path,
 };
-pub use swarm::{ManifestDiff, ManifestEntry, diff_manifests};
+pub use swarm::{ManifestDifference, ManifestEntry, diff_manifests};
 
 #[cfg(test)]
 mod tests {

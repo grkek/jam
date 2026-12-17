@@ -19,7 +19,7 @@ pub struct ManifestEntry {
 
 /// Difference between a local Mule manifest and a remote peer's manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ManifestDiff {
+pub struct ManifestDifference {
     /// Files present on the remote peer or differing from local (pull from peer).
     pub pull: Vec<String>,
     /// Files present locally or differing from the remote peer (push to peer).
@@ -32,7 +32,7 @@ pub struct ManifestDiff {
 ///
 /// Both slices are compared by `file_name` and `(digest, logical_bytes)`.
 #[must_use]
-pub fn diff_manifests(local: &[ManifestEntry], remote: &[ManifestEntry]) -> ManifestDiff {
+pub fn diff_manifests(local: &[ManifestEntry], remote: &[ManifestEntry]) -> ManifestDifference {
     let mut pull = Vec::new();
     let mut push = Vec::new();
     let mut in_sync = Vec::new();
@@ -67,7 +67,7 @@ pub fn diff_manifests(local: &[ManifestEntry], remote: &[ManifestEntry]) -> Mani
         }
     }
 
-    ManifestDiff {
+    ManifestDifference {
         pull,
         push,
         in_sync,
