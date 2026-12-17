@@ -1,12 +1,4 @@
 //! Unified EL0 image for System Steward, Genesis, and userland services.
-//!
-//! The Kernel Steward spawns this image with `START` (`correlation = SYSTEM`).
-//! Every other role (`GENESIS`, `REGISTRY`, `OBSERVATORY`, `MULE`, `APP`,
-//! `WORKER`) is spawned and supervised beneath it using native actor messaging.
-//!
-//! Delete everything else under `services/genesis/src/` so this file is the
-//! sole entry point. Test drills, scenarios, stress, and benchmark harnesses
-//! are intentionally excluded.
 
 #![no_std]
 #![no_main]

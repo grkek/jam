@@ -9,8 +9,6 @@
 //! actor lock. Dispatch drops the queue lock before claiming an actor.
 //! Actors marked `Exiting` are never dispatched or requeued.
 
-#[cfg(feature = "benchmark")]
-use crate::boot::benchmark;
 use foundation::address::LocalAddress;
 
 use super::core_local::{CoreLocal, NO_ACTOR, core_locals, current_core_local};
@@ -112,8 +110,6 @@ pub fn enqueue_runnable(slot_index: usize) -> bool {
         };
 
         let selected_core = choose_enqueue_core(current_core, actor.last_core_index);
-        #[cfg(feature = "benchmark")]
-        let selected_core = benchmark::placement(slot_index).unwrap_or(selected_core);
         let mut queue = selected_core.queue().lock();
 
         if queue.length() >= queue.capacity() {
@@ -149,10 +145,6 @@ fn has_stealable_work(core_local: &CoreLocal) -> bool {
 /// queue locks acquired are the destination and selected victim, in ascending
 /// core-index order. No actor lock is acquired while holding either queue lock.
 fn rebalance(core_local: &CoreLocal) {
-    #[cfg(feature = "benchmark")]
-    if benchmark::controlled_placement() {
-        return;
-    }
     core_local.record_steal_attempt();
     let own_length = core_local.queue_length_estimate();
     let mut busiest: Option<(&CoreLocal, usize)> = None;
@@ -469,11 +461,7 @@ pub fn yield_current_actor(saved_frame_address: usize) -> usize {
     let Some(core_local) = current_core_local() else {
         return saved_frame_address;
     };
-    #[cfg(feature = "benchmark")]
-    let measurement = benchmark::begin_yield(core_local);
     let selected = schedule(core_local, saved_frame_address, false);
-    #[cfg(feature = "benchmark")]
-    benchmark::end_yield(core_local, measurement);
     selected
 }
 
@@ -569,9 +557,6 @@ pub(crate) fn publish_inbox_wake(
         halt_machine();
     };
     let selected_core = choose_enqueue_core(current_core, actor.last_core_index);
-    #[cfg(feature = "benchmark")]
-    let selected_core =
-        benchmark::placement(token.actor_address().slot_index() as usize).unwrap_or(selected_core);
     let Some(inbox) = actor.inbox.as_mut() else {
         halt_machine();
     };

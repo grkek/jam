@@ -1,18 +1,12 @@
-//! Build, image, run, test, and check automation for JAM.
+//! Build, image, run, test automation for JAM.
 //!
 //! This tool builds Genesis before the kernel, supplies its ELF path, collects
 //! board images, manages firmware checkouts, and launches QEMU. Cargo build
 //! scripts only configure compilation; they never invoke this tool or Cargo.
 
-mod benchmark;
-mod boot;
-mod discovery;
 mod entropy;
-mod identity;
-mod recovery;
 #[cfg(unix)]
 mod scale;
-mod stress;
 
 use std::{
     env,
@@ -22,27 +16,12 @@ use std::{
     process::{Command, ExitCode},
 };
 
-/// Workspace packages checked for the bare-metal architecture.
-const BARE_METAL_PACKAGES: [&str; 9] = [
-    "kernel",
-    "runtime",
-    "genesis",
-    "ping",
-    "registry",
-    "observatory",
-    "distribution",
-    "pl011_console",
-    "virtio_network",
-];
-
 /// Rust target the kernel and every actor are built for.
 const TARGET_TRIPLE: &str = "aarch64-unknown-none-softfloat";
 /// Cargo feature of the kernel crate that selects the Raspberry Pi 4 platform.
 const RASPBERRY_PI_4_FEATURE: &str = "raspberry-pi-4";
-/// Cargo feature of the kernel crate that compiles in the boot-time stress plan.
-const STRESS_FEATURE: &str = "stress";
-/// Cargo feature for the standalone 1,000-actor residency stress plan.
-const STRESS_RESIDENCY_FEATURE: &str = "residency";
+/// Cargo feature that enables the SWIM membership used by the scale cluster.
+const SWIM_FEATURE: &str = "swim";
 /// A `kernel8.img` larger than this means the linker script's load addresses are wrong.
 const MAXIMUM_IMAGE_BYTE_COUNT: u64 = 16 * 1024 * 1024;
 /// Repository containing Raspberry Pi boot firmware and device trees.
@@ -117,33 +96,17 @@ impl Board {
     }
 }
 
-/// Options shared by the build and run commands.
+/// Options shared by the commands.
+#[derive(Clone, Default)]
 struct Options {
     /// Keep concurrent audits from replacing one another's kernel or boot image.
     audit_directory: Option<PathBuf>,
     /// Build with the release profile instead of the dev profile.
     release: bool,
-    /// Build only this board; `None` means every board.
+    /// Build only this board; `None` means the command's default.
     board: Option<Board>,
-    /// Compile the boot-time stress plan into the kernel.
-    stress: bool,
-    /// Run the dedicated benchmark boot plan.
-    benchmark: bool,
-    /// Exercise supervision with controlled faults in the EL0 image.
-    recovery: bool,
-    /// Run the two-guest serial discovery drill.
-    discovery: bool,
-    /// Verify a Registry and Observatory exchange over Ethernet.
-    remote: bool,
-    /// Exercise the three-guest failure detector.
+    /// Build with SWIM membership, as the scale cluster needs.
     swim: bool,
-    nodes: Option<usize>,
-    topology: Option<String>,
-    failures: Option<usize>,
-    samples: Option<usize>,
-    loss_every: Option<usize>,
-    /// Run the standalone resident-population audit rather than the normal stress plan.
-    residency: bool,
     /// Number of networked QEMU `virt` instances to launch for `run --board virtual`.
     scale: Option<usize>,
 }
@@ -160,119 +123,46 @@ impl Options {
         if self.release { "release" } else { "debug" }
     }
 
-    /// Kernel Cargo features for `board`, plus the stress plan when requested.
+    /// Kernel Cargo features for `board`, plus those of the selected suite.
     fn kernel_features(&self, board: Board) -> Vec<&'static str> {
         let mut features = board.features().to_vec();
         if self.swim {
-            features.push("swim");
-        } else if self.remote {
-            features.push("remote");
-        } else if self.discovery {
-            features.push(if board == Board::Virtual {
-                "ethernet"
-            } else {
-                "discovery"
-            });
-        }
-        if self.benchmark {
-            features.push("benchmark");
-        }
-        if self.stress {
-            features.push(STRESS_FEATURE);
-        }
-        if self.residency {
-            features.push(STRESS_RESIDENCY_FEATURE);
+            features.push(SWIM_FEATURE);
         }
         features
     }
 }
 
-/// Parses `--release`, `--stress`, `--residency`, and `--board <name>`.
-fn parse_options(
-    arguments: &[String],
-    benchmark: bool,
-) -> Result<(Options, benchmark::Settings), String> {
-    let mut settings = benchmark::Settings::default();
-    let mut options = Options {
-        audit_directory: None,
-        release: false,
-        board: None,
-        stress: false,
-        benchmark,
-        recovery: false,
-        discovery: false,
-        remote: false,
-        swim: false,
-        nodes: None,
-        topology: None,
-        failures: None,
-        samples: None,
-        loss_every: None,
-        residency: false,
-        scale: None,
-    };
+/// Parses `--release`, `--board <name>`, and `--scale <N>`.
+fn parse_options(arguments: &[String]) -> Result<Options, String> {
+    let mut options = Options::default();
     let mut remaining = arguments.iter();
     while let Some(argument) = remaining.next() {
         match argument.as_str() {
             "--release" => options.release = true,
-            "--stress" => options.stress = true,
-            "--residency" => {
-                options.stress = true;
-                options.residency = true;
-            }
-            "--topology" => {
-                options.topology = Some(remaining.next().ok_or("missing topology")?.clone())
-            }
-            "--failures" | "--samples" | "--loss-every" if !benchmark => {
-                let n = remaining
-                    .next()
-                    .ok_or("missing mesh option")?
-                    .parse()
-                    .map_err(|_| "invalid mesh option")?;
-                match argument.as_str() {
-                    "--failures" => options.failures = Some(n),
-                    "--samples" => options.samples = Some(n),
-                    _ => options.loss_every = Some(n),
-                }
-            }
-            "--nodes" => {
-                let n = remaining
-                    .next()
-                    .ok_or("--nodes needs a count")?
-                    .parse::<usize>()
-                    .map_err(|_| "invalid node count")?;
-                if !(distribution::swim::MINIMUM..=distribution::swim::COUNT).contains(&n) {
-                    return Err(format!(
-                        "--nodes expects 3 through {}",
-                        distribution::swim::COUNT
-                    ));
-                }
-                options.nodes = Some(n);
-            }
             "--scale" => {
-                let n = remaining
+                let count = remaining
                     .next()
                     .ok_or("--scale needs a node count")?
                     .parse::<usize>()
                     .map_err(|_| "invalid scale count")?;
-                if n == 0 || n > distribution::swim::COUNT {
+                if count == 0 || count > distribution::swim::COUNT {
                     return Err(format!(
                         "--scale expects 1 through {}",
                         distribution::swim::COUNT
                     ));
                 }
-                options.scale = Some(n);
+                options.scale = Some(count);
             }
             "--board" => {
                 let name = remaining.next().ok_or("--board needs a board name")?;
                 options.board =
                     Some(Board::from_name(name).ok_or_else(|| format!("unknown board `{name}`"))?);
             }
-            flag if benchmark => settings.parse(flag, &mut remaining)?,
             other => return Err(format!("unknown option `{other}`")),
         }
     }
-    Ok((options, settings))
+    Ok(options)
 }
 
 /// Repository root, two levels above `tools/xtask`.
@@ -507,7 +397,7 @@ fn create_raspberry_pi_4_image(
     Ok(())
 }
 
-/// Builds Genesis and the kernel for `board`, and collects the outputs in `target/<board>/`.
+/// Builds Genesis and the kernel for `board`, and collects the outputs.
 fn build_board(root: &Path, board: Board, options: &Options) -> Result<PathBuf, String> {
     println!("== building for {}", board.name());
     build_genesis(root, options)?;
@@ -523,18 +413,10 @@ fn build_board(root: &Path, board: Board, options: &Options) -> Result<PathBuf, 
         .join(options.profile_directory())
         .join("kernel");
     let board_directory = root.join("target").join(board.name());
-    let output = if let Some(directory) = &options.audit_directory {
-        directory.clone()
-    } else if options.swim {
-        board_directory.join("swim")
-    } else if options.remote {
-        board_directory.join("remote")
-    } else if options.discovery {
-        board_directory.join("discovery")
-    } else if options.recovery {
-        board_directory.join("recovery")
-    } else {
-        board_directory.clone()
+    let output = match &options.audit_directory {
+        Some(directory) => directory.clone(),
+        None if options.swim => board_directory.join("swim"),
+        None => board_directory.clone(),
     };
     fs::create_dir_all(&output).map_err(|error| format!("{}: {error}", output.display()))?;
     let kernel_elf = output.join("kernel.elf");
@@ -545,6 +427,48 @@ fn build_board(root: &Path, board: Board, options: &Options) -> Result<PathBuf, 
         create_raspberry_pi_4_image(&kernel_elf, &output, &board_directory)?;
     }
     Ok(output)
+}
+
+/// Builds Genesis and verifies that the ELF needed by the kernel exists.
+fn build_genesis(root: &Path, options: &Options) -> Result<(), String> {
+    let features: &[&str] = if options.swim {
+        &[SWIM_FEATURE]
+    } else {
+        &[]
+    };
+
+    run_checked(
+        &mut cargo_build(root, "genesis", options, features),
+        "building Genesis",
+    )?;
+
+    let genesis_program = genesis_program_path(root, options);
+    if !genesis_program.is_file() {
+        return Err(format!(
+            "Genesis build did not produce {}",
+            genesis_program.display()
+        ));
+    }
+
+    Ok(())
+}
+
+/// Builds the Ping ELF so the kernel can embed it during compilation.
+fn build_ping(root: &Path, options: &Options) -> Result<(), String> {
+    run_checked(
+        &mut cargo_build(root, "ping", options, &[]),
+        "building Ping",
+    )?;
+
+    let ping_program = ping_program_path(root, options);
+    if !ping_program.is_file() {
+        return Err(format!(
+            "Ping build did not produce {}",
+            ping_program.display()
+        ));
+    }
+
+    Ok(())
 }
 
 /// Builds the selected board, or every board.
@@ -559,26 +483,12 @@ fn build(root: &Path, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-/// Boots the kernel on QEMU `virt`.
+/// Boots the kernel on QEMU `virt`, or a networked cluster with `--scale`.
 fn run_virtual(root: &Path, options: &Options) -> Result<(), String> {
     if let Some(count) = options.scale {
         let cluster_options = Options {
-            audit_directory: options.audit_directory.clone(),
-            release: options.release,
-            board: options.board,
-            stress: options.stress,
-            benchmark: options.benchmark,
-            recovery: options.recovery,
-            discovery: options.discovery,
-            remote: options.remote,
             swim: true,
-            nodes: Some(count),
-            topology: options.topology.clone(),
-            failures: options.failures,
-            samples: options.samples,
-            loss_every: options.loss_every,
-            residency: options.residency,
-            scale: Some(count),
+            ..options.clone()
         };
         let output = build_board(root, Board::Virtual, &cluster_options)?;
         #[cfg(unix)]
@@ -638,68 +548,10 @@ fn run_raspberry_pi_4(root: &Path, options: &Options) -> Result<(), String> {
     )
 }
 
-/// Builds Genesis and verifies that the ELF needed by the kernel exists.
-///
-/// Genesis must match the kernel: the kernel's stress plan sends bootstrap messages
-/// that only the stress build of Genesis consumes.
-fn build_genesis(root: &Path, options: &Options) -> Result<(), String> {
-    let features: &[&str] = if options.swim {
-        &["swim"]
-    } else if options.remote {
-        &["remote"]
-    } else if options.discovery {
-        &["discovery"]
-    } else if options.recovery {
-        &["recovery"]
-    } else if options.benchmark {
-        &["benchmark"]
-    } else if options.stress {
-        &[STRESS_FEATURE]
-    } else {
-        &[]
-    };
-
-    run_checked(
-        &mut cargo_build(root, "genesis", options, features),
-        "building Genesis",
-    )?;
-
-    let genesis_program = genesis_program_path(root, options);
-    if !genesis_program.is_file() {
-        return Err(format!(
-            "Genesis build did not produce {}",
-            genesis_program.display()
-        ));
-    }
-
-    Ok(())
-}
-
-/// Builds the Ping ELF so the kernel can embed it during compilation.
-fn build_ping(root: &Path, options: &Options) -> Result<(), String> {
-    run_checked(
-        &mut cargo_build(root, "ping", options, &[]),
-        "building Ping",
-    )?;
-
-    let ping_program = ping_program_path(root, options);
-    if !ping_program.is_file() {
-        return Err(format!(
-            "Ping build did not produce {}",
-            ping_program.display()
-        ));
-    }
-
-    Ok(())
-}
-
 /// Runs the workspace's default host-side tests.
 fn test(root: &Path, options: &Options) -> Result<(), String> {
     if options.board.is_some() {
         return Err("host tests do not accept --board".to_string());
-    }
-    if options.stress {
-        return Err("host tests do not accept --stress".to_string());
     }
     let mut command = Command::new(cargo_program());
     command.current_dir(root).args([
@@ -719,106 +571,6 @@ fn test(root: &Path, options: &Options) -> Result<(), String> {
     run_checked(&mut command, "host tests")
 }
 
-/// Checks formatting and Clippy for the host, xtask, and selected boards.
-///
-/// Genesis is built before checking packages that embed it. Firmware and
-/// board images are unnecessary for these checks and are not downloaded.
-/// Every board is linted twice, with and without the stress plan, so neither
-/// configuration can rot; `--stress` is therefore not needed here.
-fn check(root: &Path, options: &Options) -> Result<(), String> {
-    run_checked(
-        Command::new(cargo_program())
-            .current_dir(root)
-            .args(["fmt", "--all", "--", "--check"]),
-        "workspace formatting",
-    )?;
-    let manifest = root.join("tools/xtask/Cargo.toml");
-    run_checked(
-        Command::new(cargo_program())
-            .current_dir(root)
-            .args(["fmt", "--manifest-path"])
-            .arg(&manifest)
-            .args(["--", "--check"]),
-        "xtask formatting",
-    )?;
-    run_checked(
-        Command::new(cargo_program())
-            .current_dir(root)
-            .args(["clippy", "--", "-D", "warnings"]),
-        "host Clippy",
-    )?;
-    run_checked(
-        Command::new(cargo_program())
-            .current_dir(root)
-            .args(["clippy", "--manifest-path"])
-            .arg(&manifest)
-            .args(["--", "-D", "warnings"]),
-        "xtask Clippy",
-    )?;
-
-    build_genesis(root, options)?;
-    build_ping(root, options)?;
-    let boards = options
-        .board
-        .map_or(Board::ALL.to_vec(), |board| vec![board]);
-    for board in boards {
-        for (stress, residency) in [(false, false)] {
-            let mut command = Command::new(cargo_program());
-            command
-                .current_dir(root)
-                .args(["clippy", "--target", TARGET_TRIPLE, "--target-dir"])
-                .arg(root.join("target"))
-                .env("GENESIS_ELF_PATH", genesis_program_path(root, options))
-                .env("PING_ELF_PATH", ping_program_path(root, options));
-            for package in BARE_METAL_PACKAGES {
-                command.args(["--package", package]);
-            }
-            if options.release {
-                command.arg("--release");
-            }
-            let features: Vec<String> = Options {
-                audit_directory: None,
-                release: options.release,
-                board: options.board,
-                stress,
-                benchmark: false,
-                recovery: false,
-                discovery: false,
-                remote: false,
-                swim: false,
-                nodes: None,
-                topology: None,
-                failures: None,
-                samples: None,
-                loss_every: None,
-                residency,
-                scale: None,
-            }
-            .kernel_features(board)
-            .into_iter()
-            .map(|feature| format!("kernel/{feature}"))
-            .collect();
-            if !features.is_empty() {
-                command.args(["--features", &features.join(",")]);
-            }
-            command.args(["--", "-D", "warnings"]);
-            let description = format!(
-                "Clippy for {}{}",
-                board.name(),
-                if residency {
-                    " with the residency stress plan"
-                } else if stress {
-                    " with the stress plan"
-                } else {
-                    ""
-                }
-            );
-            run_checked(&mut command, &description)?;
-        }
-    }
-    Ok(())
-}
-
 /// Runs the requested command with parsed options.
 fn execute() -> Result<(), String> {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -826,159 +578,9 @@ fn execute() -> Result<(), String> {
         print_usage();
         return Ok(());
     };
-    let (mut options, settings) = parse_options(remaining, command == "benchmark")?;
-    if command != "mesh"
-        && (options.topology.is_some()
-            || options.loss_every.is_some()
-            || options.failures.is_some()
-            || options.samples.is_some())
-    {
-        return Err("mesh options require mesh".into());
-    }
-    if command != "swim" && command != "mesh" && options.nodes.is_some() {
-        return Err("--nodes requires swim or mesh".into());
-    }
+    let options = parse_options(remaining)?;
     let root = root_directory()?;
     match command.as_str() {
-        #[cfg(unix)]
-        "mesh-benchmark" if remaining.is_empty() || remaining == ["--release"] => run_checked(
-            Command::new(cargo_program()).current_dir(&root).args([
-                "test",
-                "--locked",
-                "--release",
-                "--manifest-path",
-                "tools/xtask/Cargo.toml",
-                "encrypted_topologies",
-                "--",
-                "--ignored",
-                "--nocapture",
-            ]),
-            "encrypted mesh benchmark",
-        ),
-        "cryptography-benchmark" if remaining.is_empty() || remaining == ["--release"] => {
-            run_checked(
-                Command::new(cargo_program()).current_dir(&root).args([
-                    "test",
-                    "--locked",
-                    "--release",
-                    "--manifest-path",
-                    "tools/xtask/Cargo.toml",
-                    "benchmark_hybrid_sessions",
-                    "--",
-                    "--ignored",
-                    "--nocapture",
-                ]),
-                "hybrid session benchmark",
-            )
-        }
-        "cryptography-benchmark" => {
-            Err("cryptography-benchmark runs in release mode on the host".into())
-        }
-        "identity" if remaining.is_empty() => identity::run(),
-        "identity" => Err("identity takes no arguments".into()),
-        "swim-scale" => {
-            if options.stress || options.board.is_some() {
-                return Err("swim-scale runs on the host".into());
-            }
-            run_checked(
-                Command::new(cargo_program()).current_dir(&root).args([
-                    "test",
-                    "--locked",
-                    "--release",
-                    "-p",
-                    "kernel-host-tests",
-                    "--test",
-                    "swim_scale",
-                    "--",
-                    "--ignored",
-                    "--nocapture",
-                ]),
-                "100-node membership simulation",
-            )
-        }
-        "swim" | "mesh" | "registry" | "placement" | "remote-spawn" | "autoscale" | "replicas"
-        | "failover" | "raft" => {
-            if command == "raft" {
-                options.nodes = Some(3);
-                options.topology = Some("0-1,0-2,1-2".into());
-                options.failures = Some(0);
-            }
-            if command == "failover" {
-                options.nodes = Some(5);
-                options.topology = Some("0-1,0-2,1-3,1-4,2-3,2-4".into());
-                options.failures = Some(0);
-            }
-            if matches!(
-                command.as_str(),
-                "registry" | "placement" | "remote-spawn" | "autoscale" | "replicas"
-            ) {
-                options.nodes = Some(5);
-                options.topology = Some("0-2,0-3,3-4,4-1".into());
-                options.failures = Some(0);
-            }
-            if command == "mesh" && options.nodes.unwrap_or(8) < 4 {
-                return Err("mesh needs at least four stations".into());
-            }
-            if options.stress || options.board == Some(Board::RaspberryPi4) {
-                return Err("swim and mesh require QEMU virt without stress or residency".into());
-            }
-            options.swim = true;
-            #[cfg(unix)]
-            {
-                discovery::swim::run(&root, &options, command)
-            }
-            #[cfg(not(unix))]
-            {
-                Err("swim and mesh require a Unix host".into())
-            }
-        }
-        "remote" => {
-            if options.stress || options.board == Some(Board::RaspberryPi4) {
-                return Err("remote requires QEMU virt without stress or residency".into());
-            }
-            options.remote = true;
-            discovery::run(&root, Board::Virtual, &options)
-        }
-        "discovery" => {
-            if options.stress {
-                return Err("discovery cannot run with stress or residency".into());
-            }
-            options.discovery = true;
-            discovery::run(&root, options.board.unwrap_or(Board::Virtual), &options)
-        }
-        "stress" | "residency" => {
-            if options.stress {
-                return Err("select one suite using the command alone".into());
-            }
-            options.stress = true;
-            options.residency = command == "residency";
-            let board = options.board.unwrap_or(Board::Virtual);
-            options.audit_directory = Some(
-                root.join("target")
-                    .join(board.name())
-                    .join(command)
-                    .join(options.profile_directory()),
-            );
-            stress::run(&root, board, &options)
-        }
-        "recovery" => {
-            if options.stress {
-                return Err("recovery cannot run with --stress or --residency".into());
-            }
-            options.recovery = true;
-            recovery::run(&root, options.board.unwrap_or(Board::Virtual), &options)
-        }
-        "benchmark" => {
-            if options.stress {
-                return Err("benchmark cannot run with --stress or --residency".into());
-            }
-            benchmark::run(
-                &root,
-                options.board.unwrap_or(Board::Virtual),
-                &options,
-                settings,
-            )
-        }
         "build" => build(&root, &options),
         "run" => match options.board.unwrap_or(Board::Virtual) {
             Board::Virtual => run_virtual(&root, &options),
@@ -991,7 +593,6 @@ fn execute() -> Result<(), String> {
             run_raspberry_pi_4(&root, &options)
         }
         "test" => test(&root, &options),
-        "check" => check(&root, &options),
         other => Err(format!("unknown command `{other}`")),
     }
 }
@@ -1001,40 +602,14 @@ fn print_usage() {
     println!(
         "usage: cargo xtask <command> [--release] [--board virtual|raspberry-pi-4]\n\n\
          commands:\n  \
-         build                       build every board (or one with --board)\n  \
-         run                         build and boot the selected board (default: virtual)\n  \
-         run-raspberry-pi-4          build and boot QEMU Raspberry Pi 4 board\n  \
-         test                        run host tests (--release supported)\n  \
-         cryptography-benchmark      measure hybrid sessions and encrypted records on the host\n  \
-         identity                    verify hybrid identity proofs on the host\n  \
-         raft                        verify elections, quorum writes, partition repair and restore\n  \
-         failover                    verify worker recovery, controller handoff and orphan cleanup\n  \
-         replicas                    verify two independent pressure-driven replica leases\n  \
-         autoscale                   verify automatic replica creation, routing and retirement\n  \
-         remote-spawn                verify supervised catalog spawning on five guests\n  \
-         placement                   verify load-aware replica selection on five guests\n  \
-         registry                    verify distributed binding, placement and failover on five guests\n  \
-         mesh-benchmark              measure encrypted routing on host graphs\n  \
-         mesh                        encrypted routing (--nodes N --topology ring|lanes|0-2,2-1,... --failures N --samples N --loss-every N)\n  \
-         swim-scale                  verify 100 signed members on a simulated link\n  \
-         swim                        verify membership and named routing (--nodes N)\n  \
-         remote                      verify hybrid encrypted named messaging over Ethernet\n  \
-         discovery                   exchange Registry endpoints between two QEMU guests\n  \
-         recovery                    verify supervised recovery on QEMU\n  \
-         stress                      verify messaging, actor churn and deliberate faults on QEMU\n  \
-         residency                   verify 1,000-actor residency and lifecycle audits on QEMU\n  \
-         benchmark                   measure actor and scheduler performance on QEMU\n  \
-         check                       check formatting and Clippy for all boot plans\n\n\
+         build                 build every board (or one with --board)\n  \
+         run                   build and boot the selected board (default: virtual)\n  \
+         run-raspberry-pi-4    build and boot QEMU Raspberry Pi 4 board\n  \
+         test                  run host tests (--release supported)\n  \
          options:\n  \
          --release             use the release profile\n  \
          --board <name>        select virtual or raspberry-pi-4\n  \
-         --scale <N>           launch N networked QEMU virt instances (run)\n\n\
-         benchmark options:\n  \
-         --trials N            fresh guest boots (default 5)\n  \
-         --affinity MODE       auto, off or required (default auto)\n  \
-         --csv                 export summary and raw samples\n  \
-         --save-baseline       replace the board/profile reference after success\n  \
-         --fail-above PCT      fail on a regression exceeding PCT against a saved baseline"
+         --scale <N>           launch N networked QEMU virt instances (run)"
     );
 }
 

@@ -30,13 +30,6 @@ impl<Value> SpinLock<Value> {
         }
     }
 
-    /// Instantaneous lock state for benchmark probes. Never used for synchronization.
-    #[cfg(feature = "benchmark")]
-    #[must_use]
-    pub fn observed_busy(&self) -> bool {
-        self.is_locked.load(Ordering::Relaxed)
-    }
-
     /// Masks interrupts, spins until the lock is free, then holds it until the guard is dropped.
     pub fn lock(&self) -> SpinLockGuard<'_, Value> {
         let saved_interrupt_state = mask_interrupts();

@@ -1,3 +1,0 @@
-# Lifecycle
-
-To be written.
