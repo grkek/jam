@@ -140,12 +140,24 @@ pub fn lifecycle_watch(record: &mut [u8]) {
     start(parked, Scenario::BlockForever, 0);
     for _ in 0..100 {
         unwatch_actor(parked).or_fail();
-        watch_actor(parked).or_fail();
+        watch_retry(parked);
     }
     unwatch_actor(parked).or_fail();
     terminate_actor(parked).or_fail();
 
     farewells_survive_a_full_inbox(record);
+}
+
+fn watch_retry(target: LocalAddress) {
+    for attempt in 0..10_000_u32 {
+        match watch_actor(target) {
+            Ok(()) => return,
+            Err(SystemCallStatus::BudgetExhausted) if attempt < 9_999 => {
+                let _ = yield_execution();
+            }
+            Err(_) => fail(),
+        }
+    }
 }
 
 /// The kernel's central promise: a farewell is never lost, even when the watcher's inbox is full.

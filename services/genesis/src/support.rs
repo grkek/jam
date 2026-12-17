@@ -217,11 +217,15 @@ pub fn tagged(tag: Tag) -> MessageSelector {
 
 /// Sends, retrying while the receiver's inbox or the shared pool is full.
 pub fn send_retry(destination: LocalAddress, tag: Tag, correlation: u64, payload: &[u8]) {
-    for _ in 0..RETRY_LIMIT {
+    for attempt in 0..RETRY_LIMIT {
         if inbox::tell_actor(destination, tag, correlation, payload).is_ok() {
             return;
         }
-        spin_loop();
+        if attempt % 64 == 63 {
+            let _ = runtime::execution::yield_execution();
+        } else {
+            spin_loop();
+        }
     }
     fail();
 }
