@@ -14,7 +14,7 @@ use runtime::{
 };
 use strand::{
     address::{Envelope, StrandAddress},
-    executor::{Executor, ExecutorConfig, Exit, Failure, StrandContext, StrandOptions},
+    executor::{Executor, ExecutorConfiguration, Exit, Failure, StrandContext, StrandOptions},
     mailbox::Selector,
     steward::{ChildId, Restart, RestartPolicy, Steward, Strategy},
     supervised::{Factories, StrandSpawner, pump},
@@ -56,7 +56,7 @@ impl Observatory {
     /// Start the worker. Failure escalates to the actor's supervisor.
     #[must_use]
     pub fn start() -> Option<Self> {
-        let mut executor = Executor::new(ExecutorConfig {
+        let mut executor = Executor::new(ExecutorConfiguration {
             strand_limit: 1,
             outbox_limit: 0,
         });

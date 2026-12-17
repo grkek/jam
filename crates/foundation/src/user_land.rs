@@ -6,6 +6,7 @@ use crate::{name::Name, tag::Tag};
 pub const KERNEL_STEWARD: Name = Name::from_static("Local.Host.KernelSteward");
 /// EL0 parent of Genesis.
 pub const SYSTEM_STEWARD: Name = Name::from_static("Local.Host.SystemSteward");
+
 /// The parent assigns a role only after installing a watch.
 pub const START: Tag = Tag::new(0x4a41, 1);
 /// Genesis publishes a name with the packed target as correlation.
@@ -24,6 +25,7 @@ pub const READY: Tag = Tag::new(0x4a41, 7);
 pub const CRASH: Tag = Tag::new(0x4a41, 8);
 /// A diagnostic from the system steward to the kernel steward.
 pub const STATUS: Tag = Tag::new(0x4a41, 9);
+
 /// Role of the root user actor.
 pub const SYSTEM: u64 = 1;
 /// Role of the service supervisor.
@@ -33,7 +35,7 @@ pub const REGISTRY: u64 = 3;
 /// Role of the statistics service.
 pub const OBSERVATORY: u64 = 4;
 /// Registry key used by the statistics service.
-pub const OBSERVATORY_NAME: &[u8] = b"Local.Host.Observatory";
+pub const OBSERVATORY_NAME: Name = Name::from_static("Local.Host.Observatory");
 /// First health check passed.
 pub const ONLINE: u64 = 1;
 /// A new service answered through the original registry.
@@ -42,6 +44,11 @@ pub const REPAIRED: u64 = 2;
 pub const REBUILT: u64 = 3;
 /// Bootstrap key resolved by Genesis and Registry.
 pub const REGISTRY_NAME: Name = Name::from_static("Local.Host.Registry");
+/// Role of the mule service.
+pub const MULE: u64 = 7;
+/// Registry key used by the mule service.
+pub const MULE_NAME: Name = Name::from_static("Local.Host.Mule");
+
 /// Remove a name only if the target still matches the supplied generation.
 pub const UNBIND: Tag = Tag::new(0x4a41, 10);
 /// Write result. Payload is one little-endian `SystemCallStatus` number.

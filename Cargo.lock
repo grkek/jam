@@ -196,6 +196,7 @@ version = "0.1.0"
 dependencies = [
  "distribution",
  "foundation",
+ "mule-service",
  "observatory",
  "registry",
  "runtime",
@@ -263,6 +264,7 @@ version = "0.1.0"
 dependencies = [
  "foundation",
  "pl011_console",
+ "virtio_block",
  "virtio_network",
 ]
 
@@ -293,6 +295,20 @@ dependencies = [
  "rand_core",
  "sha3",
  "zeroize",
+]
+
+[[package]]
+name = "mule"
+version = "0.1.0"
+
+[[package]]
+name = "mule-service"
+version = "0.1.0"
+dependencies = [
+ "foundation",
+ "mule",
+ "runtime",
+ "strand",
 ]
 
 [[package]]
@@ -471,6 +487,13 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "virtio_block"
+version = "0.1.0"
+dependencies = [
+ "mule",
+]
 
 [[package]]
 name = "virtio_network"

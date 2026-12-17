@@ -6,7 +6,7 @@ use foundation::{address::LocalAddress, tag::Tag};
 use strand::{
     address::{Envelope, StrandAddress},
     executor::{
-        BoxedStrand, Executor, ExecutorConfig, Failure, SendError, Slice, StrandContext,
+        BoxedStrand, Executor, ExecutorConfiguration, Failure, SendError, Slice, StrandContext,
         StrandOptions,
     },
     mailbox::Selector,
@@ -55,7 +55,7 @@ fn echo_worker(starts: &Rc<Cell<u32>>) -> impl FnMut(StrandContext) -> BoxedStra
 
 #[test]
 fn a_crashed_worker_is_restarted_and_serves_again_at_a_new_address() {
-    let mut executor = Executor::new(ExecutorConfig::default());
+    let mut executor = Executor::new(ExecutorConfiguration::default());
     let mut factories = Factories::new();
     let starts = Rc::new(Cell::new(0));
     factories.register(ChildId(1), StrandOptions::default(), echo_worker(&starts));
@@ -95,7 +95,7 @@ fn a_crashed_worker_is_restarted_and_serves_again_at_a_new_address() {
 
 #[test]
 fn a_worker_that_keeps_crashing_makes_the_steward_give_up() {
-    let mut executor = Executor::new(ExecutorConfig::default());
+    let mut executor = Executor::new(ExecutorConfiguration::default());
     let mut factories = Factories::new();
     let starts = Rc::new(Cell::new(0));
     let counter = Rc::clone(&starts);
@@ -140,7 +140,7 @@ fn a_worker_that_keeps_crashing_makes_the_steward_give_up() {
 
 #[test]
 fn one_for_all_restarts_a_healthy_sibling_along_with_the_failed_child() {
-    let mut executor = Executor::new(ExecutorConfig::default());
+    let mut executor = Executor::new(ExecutorConfiguration::default());
     let mut factories = Factories::new();
     let worker_starts = Rc::new(Cell::new(0));
     let sibling_starts = Rc::new(Cell::new(0));
@@ -182,7 +182,7 @@ fn one_for_all_restarts_a_healthy_sibling_along_with_the_failed_child() {
 
 #[test]
 fn a_missing_factory_is_reported_not_ignored() {
-    let mut executor = Executor::new(ExecutorConfig::default());
+    let mut executor = Executor::new(ExecutorConfiguration::default());
     let mut factories = Factories::new();
     let mut steward: Steward<StrandAddress> = Steward::new(policy(Strategy::OneForOne, 1, 1));
 
@@ -200,9 +200,9 @@ fn a_missing_factory_is_reported_not_ignored() {
 #[test]
 fn a_million_strands_each_receive_a_message_and_finish() {
     const COUNT: u32 = 1_000_000;
-    let mut executor = Executor::new(ExecutorConfig {
+    let mut executor = Executor::new(ExecutorConfiguration {
         strand_limit: 1_000_000,
-        ..ExecutorConfig::default()
+        ..ExecutorConfiguration::default()
     });
     let finished = Rc::new(Cell::new(0_u32));
     let mut addresses = Vec::new();

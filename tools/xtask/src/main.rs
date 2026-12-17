@@ -543,10 +543,28 @@ fn build(root: &Path, options: &Options) -> Result<(), String> {
 /// Boots the kernel on QEMU `virt`.
 fn run_virtual(root: &Path, options: &Options) -> Result<(), String> {
     let output = build_board(root, Board::Virtual, options)?;
+    let disk_path = root.join("target/virtual/mule.img");
+    if !disk_path.exists() {
+        let file = std::fs::File::create(&disk_path).map_err(|error| error.to_string())?;
+        file.set_len(16 * 1024 * 1024)
+            .map_err(|error| error.to_string())?;
+    }
+    let drive_argument = format!(
+        "file={},format=raw,if=none,id=muledisk",
+        disk_path.display()
+    );
     println!("xtask: booting on QEMU (press Ctrl-A then X to quit)");
     run_checked(
         Command::new("qemu-system-aarch64")
             .args(VIRTUAL_ARGUMENTS)
+            .args([
+                "-global",
+                "virtio-mmio.force-legacy=false",
+                "-drive",
+                &drive_argument,
+                "-device",
+                "virtio-blk-device,drive=muledisk",
+            ])
             .arg("-kernel")
             .arg(output.join("kernel.elf")),
         "QEMU",
@@ -782,21 +800,25 @@ fn execute() -> Result<(), String> {
             ]),
             "encrypted mesh benchmark",
         ),
-        "cryptography-benchmark" if remaining.is_empty() || remaining == ["--release"] => run_checked(
-            Command::new(cargo_program()).current_dir(&root).args([
-                "test",
-                "--locked",
-                "--release",
-                "--manifest-path",
-                "tools/xtask/Cargo.toml",
-                "benchmark_hybrid_sessions",
-                "--",
-                "--ignored",
-                "--nocapture",
-            ]),
-            "hybrid session benchmark",
-        ),
-        "cryptography-benchmark" => Err("cryptography-benchmark runs in release mode on the host".into()),
+        "cryptography-benchmark" if remaining.is_empty() || remaining == ["--release"] => {
+            run_checked(
+                Command::new(cargo_program()).current_dir(&root).args([
+                    "test",
+                    "--locked",
+                    "--release",
+                    "--manifest-path",
+                    "tools/xtask/Cargo.toml",
+                    "benchmark_hybrid_sessions",
+                    "--",
+                    "--ignored",
+                    "--nocapture",
+                ]),
+                "hybrid session benchmark",
+            )
+        }
+        "cryptography-benchmark" => {
+            Err("cryptography-benchmark runs in release mode on the host".into())
+        }
         "identity" if remaining.is_empty() => identity::run(),
         "identity" => Err("identity takes no arguments".into()),
         "swim-scale" => {

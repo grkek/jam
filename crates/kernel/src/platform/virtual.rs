@@ -26,14 +26,10 @@ pub const VIRTIO_STRIDE: usize = 0x200;
 /// Number of MMIO slots on the virtual board.
 pub const VIRTIO_SLOTS: usize = 32;
 
-/// Map one additional 2 MiB device block only for the Ethernet build.
+/// Map the 2 MiB VirtIO MMIO device block on QEMU `virt`.
 pub const EARLY_DEVICE_REGIONS: [EarlyDeviceMemoryRegion; 1] = [EarlyDeviceMemoryRegion {
     start_address: 0x0800_0000,
-    end_address: if cfg!(feature = "ethernet") {
-        VIRTIO_BASE + 0x20_0000
-    } else {
-        VIRTIO_BASE
-    },
+    end_address: VIRTIO_BASE + 0x20_0000,
 }];
 
 /// QEMU `virt` also places its flattened device tree at the RAM base.

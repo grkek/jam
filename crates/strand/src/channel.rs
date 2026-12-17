@@ -185,7 +185,7 @@ mod tests {
     use core::cell::RefCell;
 
     use super::Sender;
-    use crate::executor::{Executor, ExecutorConfig, Slice, StrandOptions};
+    use crate::executor::{Executor, ExecutorConfiguration, Slice, StrandOptions};
 
     #[derive(Debug, PartialEq, Eq)]
     struct Item {
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn typed_channel_delivers_values_and_closes_when_sender_drops() {
-        let mut executor = Executor::new(ExecutorConfig::default());
+        let mut executor = Executor::new(ExecutorConfiguration::default());
         let delivered = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&delivered);
 
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn dropping_receiver_releases_queued_values_that_hold_a_sender() {
-        let mut executor = Executor::new(ExecutorConfig::default());
+        let mut executor = Executor::new(ExecutorConfiguration::default());
         executor
             .spawn(StrandOptions::default(), |context| async move {
                 let (sender, receiver) = context.channel::<HoldsSender>(1);

@@ -8,7 +8,7 @@ use std::{
 };
 
 use strand::{
-    executor::{Executor, ExecutorConfig, StrandOptions},
+    executor::{Executor, ExecutorConfiguration, StrandOptions},
     mailbox::Selector,
 };
 
@@ -42,9 +42,9 @@ static ALLOCATOR: Counting = Counting;
 #[test]
 fn an_idle_strand_costs_well_under_a_kilobyte() {
     const COUNT: usize = 20_000;
-    let mut executor = Executor::new(ExecutorConfig {
+    let mut executor = Executor::new(ExecutorConfiguration {
         strand_limit: COUNT,
-        ..ExecutorConfig::default()
+        ..ExecutorConfiguration::default()
     });
 
     let before = LIVE_BYTES.load(Ordering::Relaxed);
