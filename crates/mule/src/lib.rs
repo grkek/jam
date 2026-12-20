@@ -113,7 +113,7 @@ mod tests {
         mounted.restore_snapshot("v1").unwrap();
         assert_eq!(mounted.read_file("cfg.toml").unwrap(), b"version = 1");
         mounted.delete_snapshot("v1").unwrap();
-        assert!(mounted.list_snapshots().is_empty());
+        assert_eq!(mounted.list_snapshots(), [] as [alloc::string::String; 0]);
     }
 
     #[test]
@@ -156,7 +156,7 @@ mod tests {
         assert!(report.reclaimed_segment.is_some());
         assert!(report.relocated_extents > 0);
         assert!(report.discarded_blocks > 0);
-        assert!(!mule.device().discarded_blocks().is_empty());
+        assert_ne!(mule.device().discarded_blocks(), []);
         assert_eq!(mule.read_file("keep.txt").unwrap(), payload_a);
     }
 
@@ -177,7 +177,7 @@ mod tests {
         let diff = diff_manifests(&node_a.export_manifest(), &node_b.export_manifest());
         assert_eq!(diff.in_sync, alloc::vec!["raft.log"]);
         assert_eq!(diff.pull, alloc::vec!["peer_only.txt"]);
-        assert!(diff.push.is_empty());
+        assert_eq!(diff.push, [] as [alloc::string::String; 0]);
 
         node_a.device_mut().inject_bit_flip(2, 20, 0x04).unwrap();
         let after = node_a.scrub();

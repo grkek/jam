@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn empty_testimony_has_no_bytes() {
-        assert!(Testimony::default().as_bytes().is_empty());
+        assert_eq!(Testimony::default().as_bytes(), []);
     }
 
     #[test]

@@ -90,7 +90,7 @@ fn banner() {
     information!(
         EarlyConsole,
         "Kernel executing in the upper half, kernel_main at {:#x}",
-        kernel_main as usize
+        kernel_main as *const () as usize
     );
 }
 

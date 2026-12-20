@@ -60,3 +60,6 @@ path = "scaling.rs"
 [[test]]
 name = "raft"
 path = "raft.rs"
+
+[lints]
+workspace = true

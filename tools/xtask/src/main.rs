@@ -13,7 +13,7 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    process::{Command, ExitCode}
+    process::{Command, ExitCode},
 };
 
 /// Rust target the kernel and every actor are built for.
@@ -111,6 +111,10 @@ struct Options {
     scale: Option<usize>,
     /// Stop a `--scale` cluster run after this many seconds.
     duration: Option<std::time::Duration>,
+    /// 1-based node index whose L2 Ethernet link should be unplugged.
+    pull_node: Option<usize>,
+    /// Seconds after provisioning to unplug `--pull-node`.
+    pull_after: Option<std::time::Duration>,
 }
 
 impl Options {
@@ -166,6 +170,28 @@ fn parse_options(arguments: &[String]) -> Result<Options, String> {
                     ));
                 }
                 options.scale = Some(count);
+            }
+            "--pull-node" => {
+                let node = remaining
+                    .next()
+                    .ok_or("--pull-node needs a 1-based node number")?
+                    .parse::<usize>()
+                    .map_err(|_| "invalid node number")?;
+                if node == 0 || node > distribution::swim::COUNT {
+                    return Err(format!(
+                        "--pull-node expects 1 through {}",
+                        distribution::swim::COUNT
+                    ));
+                }
+                options.pull_node = Some(node);
+            }
+            "--pull-after" => {
+                let seconds = remaining
+                    .next()
+                    .ok_or("--pull-after needs a number of seconds")?
+                    .parse::<u64>()
+                    .map_err(|_| "invalid --pull-after value in seconds")?;
+                options.pull_after = Some(std::time::Duration::from_secs(seconds));
             }
             "--board" => {
                 let name = remaining.next().ok_or("--board needs a board name")?;
@@ -501,7 +527,14 @@ fn run_virtual(root: &Path, options: &Options) -> Result<(), String> {
         };
         let output = build_board(root, Board::Virtual, &cluster_options)?;
         #[cfg(unix)]
-        return scale::run_cluster(root, &output, count, options.duration);
+        return scale::run_cluster(
+            root,
+            &output,
+            count,
+            options.duration,
+            options.pull_node,
+            options.pull_after,
+        );
         #[cfg(not(unix))]
         return Err("--scale requires a Unix host".into());
     }
@@ -618,7 +651,9 @@ fn print_usage() {
          options:\n  \
          --release             use the release profile\n  \
          --board <name>        select virtual or raspberry-pi-4\n  \
-         --scale <N>           launch N networked QEMU virt instances (run)"
+         --duration <S>        stop a --scale run after S seconds\n  \
+         --pull-node <N>       unplug node N's L2 link during --scale\n  \
+         --pull-after <S>      unplug --pull-node S seconds after provisioning"
     );
 }
 

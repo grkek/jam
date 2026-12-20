@@ -232,7 +232,10 @@ fn spawn_guest(
     source_fd: RawFd,
 ) -> Result<Child, String> {
     let target_fd = if source_fd == 3 { 4 } else { 3 };
-    let drive = format!("file={},format=raw,if=none,id=muledisk", disk_path.display());
+    let drive = format!(
+        "file={},format=raw,if=none,id=muledisk",
+        disk_path.display()
+    );
     let mac = format!(
         "virtio-net-device,netdev=wire,mac=52:54:00:4a:41:{:02x}",
         index + 1
@@ -298,7 +301,12 @@ fn shutdown_guests(guests: &mut [Child]) {
     }
 }
 
-fn spawn_readers(index: usize, guest: &mut Child, mut sock: UnixStream, tx: mpsc::SyncSender<Event>) {
+fn spawn_readers(
+    index: usize,
+    guest: &mut Child,
+    mut sock: UnixStream,
+    tx: mpsc::SyncSender<Event>,
+) {
     if let Some(stdout) = guest.stdout.take() {
         let tx_serial = tx.clone();
         thread::spawn(move || {
@@ -318,7 +326,8 @@ fn spawn_readers(index: usize, guest: &mut Child, mut sock: UnixStream, tx: mpsc
                 break;
             }
             let mut frame = vec![0u8; size];
-            if sock.read_exact(&mut frame).is_err() || tx.send(Event::Frame(index, frame)).is_err() {
+            if sock.read_exact(&mut frame).is_err() || tx.send(Event::Frame(index, frame)).is_err()
+            {
                 break;
             }
         }
@@ -341,10 +350,19 @@ pub fn run_cluster(
     output: &Path,
     count: usize,
     duration: Option<Duration>,
+    pull_node: Option<usize>,
+    pull_after: Option<Duration>,
 ) -> Result<(), String> {
     if count == 0 || count > MAX_NODES {
         return Err(format!("--scale must be between 1 and {MAX_NODES}"));
     }
+    let pull_target = match pull_node {
+        Some(node) if node == 0 || node > count => {
+            return Err(format!("--pull-node must be between 1 and {count}"));
+        }
+        Some(node) => Some(node - 1), // convert 1-based CLI arg to 0-based index
+        None => None,
+    };
     fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
 
     let (tx, rx) = mpsc::sync_channel::<Event>(512);
@@ -352,6 +370,8 @@ pub fn run_cluster(
     let mut hubs: Vec<UnixStream> = Vec::with_capacity(count);
     let mut ready = vec![false; count];
     let mut provisioned = false;
+    let mut pull_at: Option<Instant> = None;
+    let mut unplugged: Option<usize> = None;
 
     println!("xtask: launching {count} QEMU virt node(s) on shared Ethernet hub (Ctrl-C to stop)");
 
@@ -383,18 +403,46 @@ pub fn run_cluster(
     let mut result = Ok(());
 
     while alive > 0 {
-        let event = match deadline {
+        // Trigger the plug pull if its timer has elapsed.
+        if unplugged.is_none()
+            && let (Some(target), Some(at)) = (pull_target, pull_at)
+            && Instant::now() >= at
+        {
+            unplugged = Some(target);
+            pull_at = None;
+            println!(
+                "xtask: *** PLUG PULL: disconnecting L2 link for node-{:02} ***",
+                target + 1
+            );
+        }
+
+        // Wait until the earliest of `deadline` or `pull_at`.
+        let next_wakeup = match (deadline, pull_at) {
+            (Some(d), Some(p)) => Some(d.min(p)),
+            (Some(d), None) => Some(d),
+            (None, Some(p)) => Some(p),
+            (None, None) => None,
+        };
+
+        let event = match next_wakeup {
             Some(limit) => {
                 let Some(remaining) = limit.checked_duration_since(Instant::now()) else {
-                    if !provisioned {
-                        result = Err("timed out waiting for all nodes to reach Userland ready".into());
-                    } else {
-                        println!(
-                            "xtask: completed {}s cluster run across {count} node(s)",
-                            duration.unwrap_or_default().as_secs()
-                        );
+                    if let Some(d) = deadline
+                        && Instant::now() >= d
+                    {
+                        if !provisioned {
+                            result =
+                                Err("timed out waiting for all nodes to reach Userland ready"
+                                    .into());
+                        } else {
+                            println!(
+                                "xtask: completed {}s cluster run across {count} node(s)",
+                                duration.unwrap_or_default().as_secs()
+                            );
+                        }
+                        break;
                     }
-                    break;
+                    continue;
                 };
                 match rx.recv_timeout(remaining) {
                     Ok(event) => event,
@@ -433,18 +481,25 @@ pub fn run_cluster(
                         }
                         // Now that provisioning is complete, start the actual cluster run timer.
                         deadline = duration.map(|d| Instant::now() + d);
+                        if pull_target.is_some() {
+                            let delay = pull_after.unwrap_or(Duration::from_secs(5));
+                            pull_at = Some(Instant::now() + delay);
+                        }
                     }
                 }
             }
             Event::Frame(src, frame) => {
-                let dest = frame.get(0..6);
-                let is_broadcast = dest == Some(&[0xff; 6]);
+                if unplugged == Some(src) {
+                    continue;
+                }
+                let destination = frame.get(0..6);
+                let is_broadcast = destination == Some(&[0xff; 6]);
                 for (dst, sock) in hubs.iter_mut().enumerate() {
-                    if dst == src {
+                    if dst == src || unplugged == Some(dst) {
                         continue;
                     }
                     let expected_mac = [0x52, 0x54, 0x00, 0x4a, 0x41, (dst + 1) as u8];
-                    if is_broadcast || dest == Some(&expected_mac[..]) {
+                    if is_broadcast || destination == Some(&expected_mac[..]) {
                         send_frame(sock, &frame);
                     }
                 }

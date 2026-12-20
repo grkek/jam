@@ -119,7 +119,7 @@ pub fn install_idle_frames() {
 
         let frame = TrapFrame {
             general_registers: [0; 31],
-            exception_link_register: idle_loop as usize as u64,
+            exception_link_register: idle_loop as *const () as usize as u64,
             saved_program_status_register: SAVED_STATE_EL1_WITH_INTERRUPTS,
             exception_syndrome_register: 0,
             fault_address_register: 0,

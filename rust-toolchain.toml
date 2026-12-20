@@ -1,5 +1,5 @@
 [toolchain]
-channel = "1.85.0"
+channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy", "llvm-tools", "rust-src", "rust-analyzer"]
 targets = ["aarch64-unknown-none-softfloat"]
