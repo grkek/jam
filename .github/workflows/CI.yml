@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo xtask run --board ${{ matrix.board }} 2>&1 | tee "boot-${{ matrix.board }}-run.log"
+          cargo xtask run --board ${{ matrix.board }} --duration 15 2>&1 | tee "boot-${{ matrix.board }}-run.log"
 
       - name: Upload boot log
         if: always()

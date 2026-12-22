@@ -117,7 +117,7 @@ fn selector(
 /// Sends a bounded local payload using an authenticated sender identity.
 #[must_use]
 pub fn tell_actor(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
-    let [destination, pointer, length, tag, correlation, reserved] = arguments(trap_frame);
+    let [destination, pointer, length, raw_tag, correlation, reserved] = arguments(trap_frame);
     let result = (|| {
         if reserved != 0 {
             return Err(SystemCallStatus::UnsupportedOperation);
@@ -150,22 +150,26 @@ pub fn tell_actor(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
             copy_from_actor(space, pointer, bytes)
         })?;
 
+        let tag = Tag::from_raw(raw_tag);
+
         #[cfg(debug_assertions)]
         information!(
             EarlyConsole,
-            "Message: {address} to {destination}, tag: {tag}, correlation: {correlation}, length: {length}",
+            "Message: {address} to {destination}, Tag: [Protocol: 0x{protocol:x}, Operation: 0x{operation:x}], Correlation: {correlation}, Length: {length}, Byte(s): {bytes:?}",
             address = address,
             destination = destination,
-            tag = tag,
+            protocol = tag.protocol(),
+            operation = tag.operation(),
             correlation = correlation,
-            length = length
+            length = length,
+            bytes = bytes
         );
 
         deliver_message(
             destination,
             MessageMetadata {
                 sender: address,
-                tag: Tag::from_raw(tag),
+                tag,
                 correlation,
             },
             bytes,

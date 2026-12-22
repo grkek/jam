@@ -2,29 +2,32 @@
 //! never from a tag or from the role number in a message.
 use crate::{name::Name, tag::Tag};
 
+/// Protocol namespace (`"UL"` in ASCII) for User-Land IPC messages.
+pub const PROTOCOL: u16 = 0x554c;
+
 /// EL1 root of the supervision tree.
 pub const KERNEL_STEWARD: Name = Name::from_static("Local.Host.KernelSteward");
 /// EL0 parent of Genesis.
 pub const SYSTEM_STEWARD: Name = Name::from_static("Local.Host.SystemSteward");
 
 /// The parent assigns a role only after installing a watch.
-pub const START: Tag = Tag::new(0x4a41, 1);
+pub const START: Tag = Tag::new(PROTOCOL, 1);
 /// Genesis publishes a name with the packed target as correlation.
-pub const BIND: Tag = Tag::new(0x4a41, 2);
+pub const BIND: Tag = Tag::new(PROTOCOL, 2);
 /// Ask the registry for the address bound to a service name.
-pub const LOOKUP: Tag = Tag::new(0x4a41, 3);
+pub const LOOKUP: Tag = Tag::new(PROTOCOL, 3);
 /// Reply to a lookup, echoing its correlation.
-pub const RESOLVED: Tag = Tag::new(0x4a41, 4);
+pub const RESOLVED: Tag = Tag::new(PROTOCOL, 4);
 /// Request a node statistics snapshot.
-pub const SNAPSHOT: Tag = Tag::new(0x4a41, 5);
+pub const SNAPSHOT: Tag = Tag::new(PROTOCOL, 5);
 /// A versioned statistics record.
-pub const STATISTICS: Tag = Tag::new(0x4a41, 6);
+pub const STATISTICS: Tag = Tag::new(PROTOCOL, 6);
 /// Genesis has verified a round trip through both services.
-pub const READY: Tag = Tag::new(0x4a41, 7);
+pub const READY: Tag = Tag::new(PROTOCOL, 7);
 /// Used only by the recovery image, and only from an actor's parent.
-pub const CRASH: Tag = Tag::new(0x4a41, 8);
+pub const CRASH: Tag = Tag::new(PROTOCOL, 8);
 /// A diagnostic from the system steward to the kernel steward.
-pub const STATUS: Tag = Tag::new(0x4a41, 9);
+pub const STATUS: Tag = Tag::new(PROTOCOL, 9);
 
 /// Role of the root user actor.
 pub const SYSTEM: u64 = 1;
@@ -50,26 +53,26 @@ pub const MULE: u64 = 7;
 pub const MULE_NAME: Name = Name::from_static("Local.Host.Mule");
 
 /// Remove a name only if the target still matches the supplied generation.
-pub const UNBIND: Tag = Tag::new(0x4a41, 10);
+pub const UNBIND: Tag = Tag::new(PROTOCOL, 10);
 /// Write result. Payload is one little-endian `SystemCallStatus` number.
-pub const BINDING_RESULT: Tag = Tag::new(0x4a41, 11);
+pub const BINDING_RESULT: Tag = Tag::new(PROTOCOL, 11);
 /// Opaque test transport between Kernel Steward and System Steward.
-pub const DISCOVERY_LINK: Tag = Tag::new(0x4a41, 12);
+pub const DISCOVERY_LINK: Tag = Tag::new(PROTOCOL, 12);
 /// Tag for ping messages sent from the ping service to the genesis actor.
-pub const PING: Tag = Tag::new(0x4a41, 13);
+pub const PING: Tag = Tag::new(PROTOCOL, 13);
 /// Tag for pong messages sent from the genesis actor to the ping service.
-pub const PONG: Tag = Tag::new(0x4a41, 14);
+pub const PONG: Tag = Tag::new(PROTOCOL, 14);
 
 /// Ask System Steward for an authenticated export.
-pub const REMOTE_LOOKUP: Tag = Tag::new(0x4a41, 13);
+pub const REMOTE_LOOKUP: Tag = Tag::new(PROTOCOL, 13);
 /// Serialized remote address or an empty miss.
-pub const REMOTE_RESOLVED: Tag = Tag::new(0x4a41, 14);
+pub const REMOTE_RESOLVED: Tag = Tag::new(PROTOCOL, 14);
 /// Local application to System Steward.
-pub const OUTBOUND: Tag = Tag::new(0x4a41, 15);
+pub const OUTBOUND: Tag = Tag::new(PROTOCOL, 15);
 /// System Steward to recipient. The inner tag has no local authority.
-pub const INBOUND: Tag = Tag::new(0x4a41, 16);
+pub const INBOUND: Tag = Tag::new(PROTOCOL, 16);
 /// Compare an already resolved local generation against remote replicas.
-pub const COMPARE_PROVIDER: Tag = Tag::new(0x4a41, 17);
+pub const COMPARE_PROVIDER: Tag = Tag::new(PROTOCOL, 17);
 /// Maximum public aliases in an atomic discovery snapshot.
 pub const EXPORT_LIMIT: usize = 8;
 /// One application record fits in a signed Ethernet packet.

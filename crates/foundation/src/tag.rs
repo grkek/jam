@@ -33,4 +33,13 @@ impl Tag {
             (self.0 >> 16) as u16
         }
     }
+
+    /// The operation within this protocol.
+    #[must_use]
+    pub const fn operation(self) -> u16 {
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            self.0 as u16
+        }
+    }
 }
