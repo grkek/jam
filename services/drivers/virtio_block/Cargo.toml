@@ -6,12 +6,5 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-[dependencies]
-mule = { workspace = true, optional = true }
-
-[features]
-default = []
-mule-device = ["dep:mule"]
-
 [lints]
 workspace = true

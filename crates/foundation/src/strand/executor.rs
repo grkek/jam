@@ -24,9 +24,9 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
-use foundation::{address::LocalAddress, tag::Tag};
+use crate::{address::LocalAddress, tag::Tag};
 
-use crate::{
+use crate::strand::{
     address::{Envelope, StrandAddress},
     channel::{self, Receiver, Sender},
     mailbox::{Mailbox, MailboxBudget, Message, OverflowPolicy, Payload, Selector},

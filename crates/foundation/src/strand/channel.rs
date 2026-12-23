@@ -1,6 +1,6 @@
 //! Typed, bounded intra-actor channels for strand-to-strand messaging.
 //!
-//! Unlike [`crate::mailbox::Mailbox`], which carries byte payloads so it can cross actor and
+//! Unlike [`crate::strand::mailbox::Mailbox`], which carries byte payloads so it can cross actor and
 //! network boundaries, a channel passes Rust values directly between strands in the same
 //! actor without serialization or extra heap allocations per message.
 
@@ -12,7 +12,7 @@ use core::{
     task::{Context, Poll},
 };
 
-use crate::{address::StrandAddress, executor::StrandContext};
+use crate::strand::{address::StrandAddress, executor::StrandContext};
 
 /// Why a typed send did not succeed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,7 +185,7 @@ mod tests {
     use core::cell::RefCell;
 
     use super::Sender;
-    use crate::executor::{Executor, ExecutorConfiguration, Slice, StrandOptions};
+    use crate::strand::executor::{Executor, ExecutorConfiguration, Slice, StrandOptions};
 
     #[derive(Debug, PartialEq, Eq)]
     struct Item {

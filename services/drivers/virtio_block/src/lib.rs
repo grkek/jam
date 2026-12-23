@@ -1,8 +1,6 @@
 //! Polled modern `VirtIO` block device driver for coherent, little-endian `AArch64`.
 //!
-//! Mirrors the split-ring MMIO design in `virtio_network` and implements
-//! [`mule::BlockDevice`] so [`mule::Mule`] can run directly against a real disk image
-//! attached in QEMU via `-device virtio-blk-device`.
+//! Mirrors the split-ring MMIO design in `virtio_network`.
 
 #![no_std]
 

@@ -362,35 +362,3 @@ impl VirtIOBlock {
         }
     }
 }
-
-#[cfg(feature = "mule-device")]
-impl mule::BlockDevice for VirtIOBlock {
-    fn block_size(&self) -> usize {
-        Self::block_size(self)
-    }
-
-    fn block_count(&self) -> u64 {
-        Self::block_count(self)
-    }
-
-    fn read_block(&self, index: u64, output: &mut [u8]) -> Result<(), mule::StorageError> {
-        self.read_sector(index, output).map_err(map_error)
-    }
-
-    fn write_block(&mut self, index: u64, data: &[u8]) -> Result<(), mule::StorageError> {
-        self.write_sector(index, data).map_err(map_error)
-    }
-
-    fn sync(&mut self) -> Result<(), mule::StorageError> {
-        self.flush().map_err(map_error)
-    }
-}
-
-#[cfg(feature = "mule-device")]
-const fn map_error(error: BlockError) -> mule::StorageError {
-    match error {
-        BlockError::OutOfBounds => mule::StorageError::OutOfBounds,
-        BlockError::InvalidBufferSize => mule::StorageError::InvalidBufferSize,
-        BlockError::InputOutputFailure => mule::StorageError::InputOutputFailure,
-    }
-}

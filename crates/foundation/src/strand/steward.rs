@@ -2,7 +2,7 @@
 //!
 //! A [`Steward`] decides *what* to do when a child ends: restart it, restart its
 //! siblings too, forget it, or give up. A [`Spawner`] knows *how* to start and stop
-//! children. Strands implement `Spawner` in [`crate::supervised`]; once the kernel's
+//! children. Strands implement `Spawner` in [`crate::strand::supervised`]; once the kernel's
 //! lifecycle calls exist, actors can implement it too, and the same policy code will
 //! supervise both levels of the tree.
 //!

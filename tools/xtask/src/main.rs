@@ -539,14 +539,14 @@ fn run_virtual(root: &Path, options: &Options) -> Result<(), String> {
         return Err("--scale requires a Unix host".into());
     }
     let output = build_board(root, Board::Virtual, options)?;
-    let disk_path = root.join("target/virtual/mule.img");
+    let disk_path = root.join("target/virtual/disk.img");
     if !disk_path.exists() {
         let file = std::fs::File::create(&disk_path).map_err(|error| error.to_string())?;
         file.set_len(16 * 1024 * 1024)
             .map_err(|error| error.to_string())?;
     }
     let drive_argument = format!(
-        "file={},format=raw,if=none,id=muledisk",
+        "file={},format=raw,if=none,id=disk0",
         disk_path.display()
     );
     println!("xtask: booting on QEMU (press Ctrl-A then X to quit)");
@@ -559,7 +559,7 @@ fn run_virtual(root: &Path, options: &Options) -> Result<(), String> {
                 "-drive",
                 &drive_argument,
                 "-device",
-                "virtio-blk-device,drive=muledisk",
+                "virtio-blk-device,drive=disk0",
             ])
             .arg("-kernel")
             .arg(output.join("kernel.elf")),
@@ -600,10 +600,8 @@ fn test(root: &Path, options: &Options) -> Result<(), String> {
         "test",
         "-p",
         "foundation",
-        "-p",
-        "mule",
-        "-p",
-        "strand",
+        "--features",
+        "foundation/strand",
         "-p",
         "kernel-host-tests",
     ]);

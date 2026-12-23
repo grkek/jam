@@ -8,6 +8,9 @@
 #[cfg(test)]
 extern crate std;
 
+#[cfg(feature = "strand")]
+extern crate alloc;
+
 pub mod actor;
 pub mod address;
 pub mod autopsy;
@@ -28,6 +31,9 @@ pub mod physical_memory;
 pub mod remote_spawn;
 pub mod resource_budget;
 pub mod scroll;
+/// Cooperative tasks and supervision inside one actor. Needs a global allocator.
+#[cfg(feature = "strand")]
+pub mod strand;
 pub mod stress;
 pub mod supervision;
 pub mod system_call;

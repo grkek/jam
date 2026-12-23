@@ -3,9 +3,7 @@ resolver = "3"
 members = [
     "crates/foundation",
     "crates/kernel",
-    "crates/mule",
     "crates/runtime",
-    "crates/strand",
     "tests/host",
     "services/genesis",
     "services/ping",
@@ -19,7 +17,7 @@ members = [
 exclude = [
     "tools/xtask"
 ]
-default-members = ["crates/foundation", "crates/mule", "crates/strand", "tests/host"]
+default-members = ["crates/foundation", "tests/host"]
 
 [workspace.package]
 version = "0.1.0"
@@ -29,9 +27,7 @@ publish = false
 
 [workspace.dependencies]
 foundation = { path = "crates/foundation" }
-mule = { path = "crates/mule" }
 runtime = { path = "crates/runtime" }
-strand = { path = "crates/strand" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

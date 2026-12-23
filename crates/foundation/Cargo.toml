@@ -9,5 +9,16 @@ publish.workspace = true
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
 
+[features]
+strand = []
+
+[[test]]
+name = "strand_footprint"
+required-features = ["strand"]
+
+[[test]]
+name = "strand_supervision"
+required-features = ["strand"]
+
 [lints]
 workspace = true

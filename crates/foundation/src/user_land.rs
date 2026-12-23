@@ -47,10 +47,6 @@ pub const REPAIRED: u64 = 2;
 pub const REBUILT: u64 = 3;
 /// Bootstrap key resolved by Genesis and Registry.
 pub const REGISTRY_NAME: Name = Name::from_static("Local.Host.Registry");
-/// Role of the mule service.
-pub const MULE: u64 = 7;
-/// Registry key used by the mule service.
-pub const MULE_NAME: Name = Name::from_static("Local.Host.Mule");
 
 /// Remove a name only if the target still matches the supplied generation.
 pub const UNBIND: Tag = Tag::new(PROTOCOL, 10);

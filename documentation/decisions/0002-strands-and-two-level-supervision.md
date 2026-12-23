@@ -76,14 +76,14 @@ other limit: a strand that never awaits cannot be preempted from inside the acto
 ## Measured
 
 On the host, an idle strand waiting on a mailbox costs about 281 bytes, counted across
-20,000 strands by a counting allocator (`crates/strand/tests/footprint.rs`). That is a
+20,000 strands by a counting allocator (`crates/foundation/tests/strand_footprint.rs`). That is a
 strand with no locals; a real strand carries its state in its future, so expect more.
 At that size the default per-actor budget of 128 pages (512 KiB) holds roughly 1,800
 idle strands, and 100,000 strands need about 27 MiB.
 
 ## Consequences
 
-Implemented by this decision: the `strand` crate, which is `no_std` plus `alloc`,
+Implemented by this decision: the `foundation::strand` module, which is `no_std` plus `alloc`,
 contains no `unsafe`, and does not depend on the kernel.
 
 Not yet implemented, and required before a host actor can run strands for real:

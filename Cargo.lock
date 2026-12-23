@@ -63,16 +63,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "collar"
-version = "0.1.0"
-dependencies = [
- "foundation",
- "mule",
- "runtime",
- "strand",
-]
-
-[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -204,13 +194,11 @@ dependencies = [
 name = "genesis"
 version = "0.1.0"
 dependencies = [
- "collar",
  "distribution",
  "foundation",
  "observatory",
  "registry",
  "runtime",
- "strand",
 ]
 
 [[package]]
@@ -308,16 +296,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "mule"
-version = "0.1.0"
-
-[[package]]
 name = "observatory"
 version = "0.1.0"
 dependencies = [
  "foundation",
  "runtime",
- "strand",
 ]
 
 [[package]]
@@ -332,7 +315,6 @@ version = "0.1.0"
 dependencies = [
  "foundation",
  "runtime",
- "strand",
 ]
 
 [[package]]
@@ -437,13 +419,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
 
 [[package]]
-name = "strand"
-version = "0.1.0"
-dependencies = [
- "foundation",
-]
-
-[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -491,9 +466,6 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "virtio_block"
 version = "0.1.0"
-dependencies = [
- "mule",
-]
 
 [[package]]
 name = "virtio_network"

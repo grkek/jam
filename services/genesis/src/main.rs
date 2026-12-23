@@ -6,7 +6,6 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use collar::{protocol as collar_protocol, raft as mule_raft};
 use distribution::{
     admission::Authority,
     pressure::{Counters, Pressure},
@@ -21,6 +20,9 @@ use distribution::{
         },
     },
 };
+use foundation::strand::steward::{
+    ChildId, ExitKind, Outcome, Restart, RestartPolicy, Spawner, Steward, Strategy,
+};
 use foundation::{
     address::{ADDRESS_WIRE_BYTE_COUNT, Address, LocalAddress, RemoteAddress},
     farewell::{FAREWELL_TAG, FarewellNotice, KERNEL_ADDRESS},
@@ -33,9 +35,9 @@ use foundation::{
     tag::Tag,
     user_land::{
         self as protocol, BIND, BINDING_RESULT, COMPARE_PROVIDER, DISCOVERY_LINK, INBOUND, LOOKUP,
-        MULE, MULE_NAME, OBSERVATORY, OBSERVATORY_NAME, ONLINE, OUTBOUND, READY, REGISTRY,
-        REGISTRY_NAME, REMOTE_LOOKUP, REMOTE_RESOLVED, RESOLVED, SNAPSHOT, START, STATION_BASE,
-        STATISTICS, STATUS, SYSTEM, SYSTEM_STEWARD, UNBIND,
+        OBSERVATORY, OBSERVATORY_NAME, ONLINE, OUTBOUND, READY, REGISTRY, REGISTRY_NAME,
+        REMOTE_LOOKUP, REMOTE_RESOLVED, RESOLVED, SNAPSHOT, START, STATION_BASE, STATISTICS,
+        STATUS, SYSTEM, SYSTEM_STEWARD, UNBIND,
     },
 };
 use runtime::{
@@ -48,16 +50,12 @@ use runtime::{
     registry as rt_registry,
     routing::{decode_received, remote, tell_address},
 };
-use strand::steward::{
-    ChildId, ExitKind, Outcome, Restart, RestartPolicy, Spawner, Steward, Strategy,
-};
 
 const CHILD_GENESIS: ChildId = ChildId(protocol::GENESIS as u32);
 const CHILD_REGISTRY: ChildId = ChildId(protocol::REGISTRY as u32);
 const CHILD_OBSERVATORY: ChildId = ChildId(protocol::OBSERVATORY as u32);
 const CHILD_APP: ChildId = ChildId(5);
 const CHILD_WORKER: ChildId = ChildId(6);
-const CHILD_MULE: ChildId = ChildId(protocol::MULE as u32);
 const CHILD_PING: ChildId = ChildId(8);
 
 const ROLE_APP: u64 = 5;
@@ -1108,16 +1106,6 @@ impl SpawnSupervisor {
     }
 }
 
-fn persist_raft_to_mule(mule: LocalAddress, node_id: u8, generation: u64, image: &[u8]) -> bool {
-    let Some(write_payload) = mule_raft::encode_persist_request(node_id, image) else {
-        return false;
-    };
-    if inbox::tell_actor(mule, collar_protocol::WRITE, generation, &write_payload).is_err() {
-        return false;
-    }
-    inbox::tell_actor(mule, collar_protocol::COMMIT, generation, &[]).is_ok()
-}
-
 /// EL0 root under the Kernel Steward. Supervises Genesis and runs the
 /// distribution cluster fabric (SWIM, sparse mesh, encrypted sessions,
 /// Gateway, Raft, pressure sampling, and scaling).
@@ -1156,19 +1144,14 @@ fn run_system(parent: LocalAddress, record: &mut [u8]) -> ! {
 }
 
 /// Starts and supervises all local userland services: Registry, Observatory,
-/// Mule, Ping, and the remote-capable App actor. Bridges Raft persistence
-/// directly to Mule.
+/// Ping, and the remote-capable App actor. Holds the latest Raft image in
+/// memory only: it is lost if this actor or the node restarts.
 fn run_genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
-    let mut tree = supervise(&[
-        CHILD_REGISTRY,
-        CHILD_OBSERVATORY,
-        CHILD_APP,
-        CHILD_MULE,
-        CHILD_PING,
-    ]);
+    let mut tree = supervise(&[CHILD_REGISTRY, CHILD_OBSERVATORY, CHILD_APP, CHILD_PING]);
     let mut spawns = SpawnSupervisor::default();
     let mut sequence = 1u64;
-    let mut raft_station: u8 = 0;
+    // Not durable. A restarted voter can vote twice until this is written to disk.
+    let mut raft_image: Option<Vec<u8>> = None;
 
     let bind_core = |tree: &Tree, seq: u64| {
         let registry = child(tree, CHILD_REGISTRY);
@@ -1184,12 +1167,6 @@ fn run_genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
             child(tree, CHILD_OBSERVATORY).to_packed(),
             SERVICE_PEER_STATS.as_str().as_bytes(),
         );
-        send(
-            registry,
-            BIND,
-            child(tree, CHILD_MULE).to_packed(),
-            MULE_NAME.as_str().as_bytes(),
-        );
         send(registry, LOOKUP, seq, OBSERVATORY_NAME.as_str().as_bytes());
     };
     bind_core(&tree, sequence);
@@ -1198,7 +1175,6 @@ fn run_genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
         let message = receive(record);
         let registry = child(&tree, CHILD_REGISTRY);
         let observer = child(&tree, CHILD_OBSERVATORY);
-        let mule = child(&tree, CHILD_MULE);
 
         if spawns.handle(&message, parent, &mut tree) {
             continue;
@@ -1220,30 +1196,12 @@ fn run_genesis(parent: LocalAddress, record: &mut [u8]) -> ! {
             continue;
         }
         if message.sender == parent && message.tag == TAG_RAFT_PERSIST {
-            let generation = message.correlation;
-            if persist_raft_to_mule(mule, raft_station, generation, message.payload) {
-                let _ = inbox::tell_actor(parent, TAG_RAFT_PERSISTED, generation, &[]);
-            }
+            raft_image = Some(message.payload.to_vec());
+            let _ = inbox::tell_actor(parent, TAG_RAFT_PERSISTED, message.correlation, &[]);
             continue;
         }
         if message.sender == parent && message.tag == TAG_RAFT_RESTORE {
-            if let Ok(id) = u8::try_from(message.correlation) {
-                raft_station = id;
-            }
-            let read_payload = mule_raft::encode_load_request(raft_station);
-            let _ = inbox::tell_actor(
-                mule,
-                collar_protocol::READ,
-                message.correlation,
-                &read_payload,
-            );
-            continue;
-        }
-        if message.sender == mule && message.tag == collar_protocol::DATA {
-            if let Some(image) = message
-                .payload
-                .strip_prefix(&[collar_protocol::STATUS_OKAY])
-            {
+            if let Some(image) = &raft_image {
                 let _ = inbox::tell_actor(parent, TAG_RAFT_RESTORED, message.correlation, image);
             }
             continue;
@@ -1433,7 +1391,6 @@ fn run() -> ! {
         protocol::GENESIS => run_genesis(parent, &mut record),
         REGISTRY => run_registry(parent, own, &mut record),
         OBSERVATORY => run_observatory(&mut record),
-        MULE => collar::run(fail),
         ROLE_APP => run_app(&mut record),
         ROLE_WORKER => run_worker(parent, &mut record),
         _ => fail(),

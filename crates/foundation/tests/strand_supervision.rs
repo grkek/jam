@@ -2,8 +2,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use foundation::{address::LocalAddress, tag::Tag};
-use strand::{
+use foundation::strand::{
     address::{Envelope, StrandAddress},
     executor::{
         BoxedStrand, Executor, ExecutorConfiguration, Failure, SendError, Slice, StrandContext,
@@ -13,6 +12,7 @@ use strand::{
     steward::{ChildId, Escalation, Restart, RestartPolicy, Steward, Strategy},
     supervised::{Factories, StrandSpawnError, pump},
 };
+use foundation::{address::LocalAddress, tag::Tag};
 
 const PING: Tag = Tag::new(1, 1);
 const PONG: Tag = Tag::new(1, 2);
@@ -62,7 +62,7 @@ fn a_crashed_worker_is_restarted_and_serves_again_at_a_new_address() {
     let mut steward = Steward::new(policy(Strategy::OneForOne, 5, 1_000));
     let first = steward
         .start_child(
-            &mut strand::supervised::StrandSpawner::new(&mut executor, &mut factories),
+            &mut foundation::strand::supervised::StrandSpawner::new(&mut executor, &mut factories),
             ChildId(1),
             Restart::Permanent,
         )
@@ -106,7 +106,7 @@ fn a_worker_that_keeps_crashing_makes_the_steward_give_up() {
     let mut steward = Steward::new(policy(Strategy::OneForOne, 3, 1_000));
     steward
         .start_child(
-            &mut strand::supervised::StrandSpawner::new(&mut executor, &mut factories),
+            &mut foundation::strand::supervised::StrandSpawner::new(&mut executor, &mut factories),
             ChildId(1),
             Restart::Permanent,
         )
@@ -159,7 +159,8 @@ fn one_for_all_restarts_a_healthy_sibling_along_with_the_failed_child() {
     });
     let mut steward = Steward::new(policy(Strategy::OneForAll, 5, 1_000));
     let (worker, sibling) = {
-        let mut spawner = strand::supervised::StrandSpawner::new(&mut executor, &mut factories);
+        let mut spawner =
+            foundation::strand::supervised::StrandSpawner::new(&mut executor, &mut factories);
         (
             steward
                 .start_child(&mut spawner, ChildId(1), Restart::Permanent)
@@ -188,7 +189,7 @@ fn a_missing_factory_is_reported_not_ignored() {
 
     let error = steward
         .start_child(
-            &mut strand::supervised::StrandSpawner::new(&mut executor, &mut factories),
+            &mut foundation::strand::supervised::StrandSpawner::new(&mut executor, &mut factories),
             ChildId(9),
             Restart::Permanent,
         )

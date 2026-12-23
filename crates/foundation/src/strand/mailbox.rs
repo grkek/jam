@@ -8,9 +8,9 @@
 use alloc::{collections::VecDeque, rc::Rc};
 use core::{fmt, mem::size_of, ops::Deref};
 
-use foundation::tag::Tag;
+use crate::tag::Tag;
 
-use crate::address::StrandAddress;
+use crate::strand::address::StrandAddress;
 
 /// Maximum byte length stored inline inside a [`Payload`] without a heap allocation.
 pub const INLINE_PAYLOAD_BYTE_COUNT: usize = 32;

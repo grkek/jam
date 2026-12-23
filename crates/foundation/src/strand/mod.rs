@@ -30,7 +30,6 @@
 //! The executor drives them itself and never installs a real waker, so a foreign future
 //! that returns pending would never be polled again.
 
-#![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;

@@ -86,7 +86,7 @@ fn launch_network(
             + 1;
         arguments[cores] = if options.swim { "2" } else { "4" };
     }
-    let disk_path = output.join(format!("mule-node-{}.img", index + 1));
+    let disk_path = output.join(format!("node-{}.img", index + 1));
     if !disk_path.exists() {
         let file = std::fs::File::create(&disk_path)
             .map_err(|e| format!("{}: {e}", disk_path.display()))?;
@@ -94,7 +94,7 @@ fn launch_network(
             .map_err(|e| format!("{}: {e}", disk_path.display()))?;
     }
     let drive_argument = format!(
-        "file={},format=raw,if=none,id=muledisk",
+        "file={},format=raw,if=none,id=disk0",
         disk_path.display()
     );
     let mut command = Command::new("qemu-system-aarch64");
@@ -113,7 +113,7 @@ fn launch_network(
             "-drive",
             &drive_argument,
             "-device",
-            "virtio-blk-device,drive=muledisk",
+            "virtio-blk-device,drive=disk0",
             "-netdev",
         ])
         .arg(format!("socket,id=wire,fd={target}"))

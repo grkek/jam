@@ -233,7 +233,7 @@ fn spawn_guest(
 ) -> Result<Child, String> {
     let target_fd = if source_fd == 3 { 4 } else { 3 };
     let drive = format!(
-        "file={},format=raw,if=none,id=muledisk",
+        "file={},format=raw,if=none,id=disk0",
         disk_path.display()
     );
     let mac = format!(
@@ -261,7 +261,7 @@ fn spawn_guest(
             "-drive",
             &drive,
             "-device",
-            "virtio-blk-device,drive=muledisk",
+            "virtio-blk-device,drive=disk0",
             "-netdev",
         ])
         .arg(format!("socket,id=wire,fd={target_fd}"))
@@ -343,7 +343,7 @@ fn send_frame(sock: &mut UnixStream, frame: &[u8]) {
 }
 
 /// Boots `count` interconnected QEMU `virt` instances with shared L2 hub switching,
-/// VirtIO RNG entropy, per-node Mule disk images, and boot-time `JM\x03\x00`
+/// VirtIO RNG entropy, per-node disk images, and boot-time `JM\x03\x00`
 /// identity provisioning once all nodes reach `Userland ready:`.
 pub fn run_cluster(
     root: &Path,
@@ -378,7 +378,7 @@ pub fn run_cluster(
     for i in 0..count {
         let disk_path = root
             .join("target/virtual")
-            .join(format!("mule-node-{}.img", i + 1));
+            .join(format!("node-{}.img", i + 1));
         ensure_disk(&disk_path)?;
 
         let (hub_end, qemu_end) =

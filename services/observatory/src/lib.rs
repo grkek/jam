@@ -1,5 +1,12 @@
 //! Node statistics served by a supervised strand inside Observatory.
 #![no_std]
+use foundation::strand::{
+    address::{Envelope, StrandAddress},
+    executor::{Executor, ExecutorConfiguration, Exit, Failure, StrandContext, StrandOptions},
+    mailbox::Selector,
+    steward::{ChildId, Restart, RestartPolicy, Steward, Strategy},
+    supervised::{Factories, StrandSpawner, pump},
+};
 use foundation::{
     address::{ADDRESS_WIRE_BYTE_COUNT, Address},
     observation::{STATISTICS_RECORD_BYTE_COUNT, encode},
@@ -11,13 +18,6 @@ use runtime::{
     inbox::ReceivedMessage,
     observation::read_statistics,
     routing::{decode_received, tell_address},
-};
-use strand::{
-    address::{Envelope, StrandAddress},
-    executor::{Executor, ExecutorConfiguration, Exit, Failure, StrandContext, StrandOptions},
-    mailbox::Selector,
-    steward::{ChildId, Restart, RestartPolicy, Steward, Strategy},
-    supervised::{Factories, StrandSpawner, pump},
 };
 
 const WORKER: ChildId = ChildId(1);

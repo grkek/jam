@@ -8,7 +8,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::future::Future;
 
-use crate::{
+use crate::strand::{
     address::StrandAddress,
     executor::{BoxedStrand, Executor, Exit, Slice, SpawnError, StrandContext, StrandOptions},
     steward::{ChildId, Escalation, ExitKind, Outcome, Spawner, Steward},

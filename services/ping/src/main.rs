@@ -7,6 +7,11 @@
 #![no_std]
 #![no_main]
 
+use foundation::strand::{
+    address::{Envelope, StrandAddress},
+    executor::{Executor, ExecutorConfiguration, Failure, Slice, StrandOptions},
+    mailbox::Selector,
+};
 use foundation::{
     address::LocalAddress,
     messaging::MAXIMUM_RECORD_BYTE_COUNT,
@@ -16,11 +21,6 @@ use foundation::{
 use runtime::{
     execution::{monotonic_nanoseconds, yield_execution},
     inbox::{self, MessageSelector},
-};
-use strand::{
-    address::{Envelope, StrandAddress},
-    executor::{Executor, ExecutorConfiguration, Failure, Slice, StrandOptions},
-    mailbox::Selector,
 };
 
 const INTERVAL_NANOSECONDS: u64 = 2_500_000_000;

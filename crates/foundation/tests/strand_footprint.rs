@@ -7,7 +7,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use strand::{
+use foundation::strand::{
     executor::{Executor, ExecutorConfiguration, StrandOptions},
     mailbox::Selector,
 };
