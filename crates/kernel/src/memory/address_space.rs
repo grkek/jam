@@ -1,7 +1,8 @@
 //! A set of translation tables describing what an execution context may touch.
 
 use foundation::page_table_entry::{
-    BLOCK_BYTE_COUNT, ENTRIES_PER_TABLE, PAGE_BYTE_COUNT, PageAttributes, PageTableEntry,
+    BLOCK_BYTE_COUNT, DEVICE_MEMORY_ATTRIBUTE_INDEX, ENTRIES_PER_TABLE, PAGE_BYTE_COUNT,
+    PageAttributes, PageTableEntry,
 };
 
 use crate::memory::frame_allocator::FRAME_BYTE_COUNT;
@@ -76,6 +77,9 @@ fn free_table(table: TableFrame, level: u8, frame_allocator: &mut FrameAllocator
                     release_owned_frame(frame_allocator, output + frame_index * FRAME_BYTE_COUNT);
                 }
             }
+
+            // Device registers are not RAM and never belong to the frame allocator.
+            3 if (entry.raw_value() >> 2) & 7 == DEVICE_MEMORY_ATTRIBUTE_INDEX => {}
 
             // Level 3: leaf page.
             3 => {

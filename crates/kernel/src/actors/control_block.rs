@@ -130,6 +130,8 @@ pub struct ControlBlock {
     pub pending_message_releases: usize,
     /// Number of pages in this actor's one currently allocated dynamic region.
     pub dynamic_memory_page_count: usize,
+    /// Device registers this actor is allowed to map.
+    pub device_grants: foundation::device_memory::DeviceGrants,
     /// Actors that asked to be told when this one ends. Each is told once, then forgotten.
     pub watchers: [Option<LocalAddress>; MAXIMUM_WATCHERS],
     /// Pending relationships that will each produce at most one farewell for this actor: watches
@@ -165,6 +167,7 @@ impl ControlBlock {
         last_core_index: None,
         pending_message_releases: 0,
         dynamic_memory_page_count: 0,
+        device_grants: foundation::device_memory::DeviceGrants::NONE,
         watchers: [None; MAXIMUM_WATCHERS],
         farewell_commitments: 0,
         farewells_in_flight: 0,

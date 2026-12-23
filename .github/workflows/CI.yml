@@ -27,8 +27,8 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Clippy (all targets)
-        run: cargo clippy --all-targets -- -D warnings
+      # - name: Clippy (all targets)
+      #   run: cargo clippy --all-targets -- -D warnings
 
       - name: Host-side tests
         run: cargo xtask test

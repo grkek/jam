@@ -17,6 +17,7 @@ pub mod autopsy;
 pub mod benchmark;
 pub mod cause;
 pub mod configuration;
+pub mod device_memory;
 pub mod device_tree;
 pub mod farewell;
 pub mod frame_bitmap;

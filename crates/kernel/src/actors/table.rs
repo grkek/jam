@@ -358,6 +358,7 @@ pub fn enqueue(actor: Actor<'_>) -> Result<LocalAddress, SpawnError> {
         control_block.saved_frame_address = frame_address;
         control_block.address_space = Some(prepared.address_space);
         control_block.address_space_identifier = address_space_identifier;
+        control_block.device_grants = foundation::device_memory::DeviceGrants::NONE;
 
         // Publish only after everything above is in place.
         control_block.transition_to(State::Runnable);

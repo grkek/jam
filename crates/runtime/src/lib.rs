@@ -3,6 +3,7 @@
 #![no_std]
 
 pub mod allocator;
+pub mod device;
 pub mod execution;
 pub mod heap;
 pub mod inbox;

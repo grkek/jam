@@ -166,5 +166,20 @@ pub fn run_user_mapping_self_test(
     if copied != TEST_CODE_BYTES {
         return Err("the initial contents were not copied");
     }
+    let before = frame_allocator.free_frame_count();
+    let mut device_space =
+        AddressSpace::new(frame_allocator).ok_or("no frame for the root table")?;
+    device_space
+        .map_page(
+            frame_allocator,
+            TEST_DATA_ADDRESS,
+            0x0900_0000,
+            PageAttributes::user_device(),
+        )
+        .map_err(|_| "mapping a device page failed")?;
+    device_space.destroy(frame_allocator);
+    if frame_allocator.free_frame_count() != before {
+        return Err("destroying a device mapping changed the free frame count");
+    }
     Ok(())
 }

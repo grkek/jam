@@ -139,6 +139,19 @@ impl PageAttributes {
         })
     }
 
+    /// Device registers that EL0 may read and write, never executable.
+    #[must_use]
+    pub const fn user_device() -> Self {
+        Self {
+            memory_kind: MemoryKind::Device,
+            kernel_access: KernelAccess::ReadWrite,
+            kernel_executable: false,
+            user_access: Some(UserAccess::ReadWrite),
+            user_executable: false,
+            non_global: true,
+        }
+    }
+
     /// Tags the mapping with the address space identifier, as every lower-half mapping must be.
     /// Without it, cached translations would be shared between actors.
     #[must_use]

@@ -23,6 +23,7 @@ remote = ["discovery"]
 swim = ["discovery", "runtime/placement"]
 discovery = []
 benchmark = []
+device-test = []
 stress = []
 recovery = ["observatory/recovery"]
 

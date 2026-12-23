@@ -1,7 +1,5 @@
 //! The kernel steward owns the EL0 root. User service policy stays at EL0.
 
-#[cfg(not(feature = "raspberry-pi-4"))]
-mod disk;
 #[cfg(feature = "ethernet")]
 mod ethernet;
 #[cfg(feature = "discovery")]
@@ -61,6 +59,16 @@ fn start_system_steward(owner: LocalAddress) -> LocalAddress {
     .unwrap_or_else(|_| stop("system steward spawn failed"));
 
     let _ = table::with_control_block(owner.slot_index() as usize, |actor| actor.child_count = 1);
+    #[cfg(feature = "device-test")]
+    let _ = table::with_control_block(system.slot_index() as usize, |actor| {
+        // PL031 real-time clock on QEMU virt, which the kernel does not drive.
+        actor
+            .device_grants
+            .grant(foundation::device_memory::DeviceRegion {
+                physical_address: 0x0901_0000,
+                page_count: 1,
+            })
+    });
     let metadata = MessageMetadata {
         sender: owner,
         tag: START,
@@ -109,16 +117,6 @@ fn maybe_tick_swim(owner: LocalAddress, system: LocalAddress, next_tick: &mut u6
             &[],
         );
     }
-}
-
-#[cfg(not(feature = "raspberry-pi-4"))]
-fn handle_disk(
-    disk: &mut disk::Disk,
-    owner: LocalAddress,
-    metadata: MessageMetadata<LocalAddress>,
-    frame: &[u8],
-) -> bool {
-    disk.handle(owner, metadata, frame)
 }
 
 #[cfg(feature = "discovery")]
@@ -210,8 +208,6 @@ extern "C" fn supervise() -> ! {
 
     #[cfg(feature = "ethernet")]
     let mut network = ethernet::Network::new();
-    #[cfg(not(feature = "raspberry-pi-4"))]
-    let mut disk = disk::Disk::new();
 
     let system = start_system_steward(owner);
     #[cfg(feature = "swim")]
@@ -240,11 +236,6 @@ extern "C" fn supervise() -> ! {
 
         if let Some((metadata, length)) = delivery {
             let frame = record.get(..length).unwrap_or(&[]);
-
-            #[cfg(not(feature = "raspberry-pi-4"))]
-            if handle_disk(&mut disk, owner, metadata, frame) {
-                continue;
-            }
 
             #[cfg(feature = "discovery")]
             handle_discovery(

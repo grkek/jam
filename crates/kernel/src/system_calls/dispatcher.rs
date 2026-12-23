@@ -94,8 +94,14 @@ pub fn dispatch(trap_frame: *mut TrapFrame) -> *mut TrapFrame {
             super::execution_calls::read_monotonic_time(frame);
             trap_frame
         }
-        Ok(SystemCall::MapDeviceMemory) => unsupported_call(trap_frame),
-        Ok(SystemCall::UnmapDeviceMemory) => unsupported_call(trap_frame),
+        Ok(SystemCall::MapDeviceMemory) => {
+            super::device_calls::map_device_memory(frame);
+            trap_frame
+        }
+        Ok(SystemCall::UnmapDeviceMemory) => {
+            super::device_calls::unmap_device_memory(frame);
+            trap_frame
+        }
         Ok(SystemCall::BindInterrupt) => unsupported_call(trap_frame),
         Ok(SystemCall::UnbindInterrupt) => unsupported_call(trap_frame),
         Ok(SystemCall::CompleteInterrupt) => unsupported_call(trap_frame),

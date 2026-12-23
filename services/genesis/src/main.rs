@@ -1106,10 +1106,30 @@ impl SpawnSupervisor {
     }
 }
 
+/// Maps and unmaps the granted RTC 10,000 times, reading a fixed ID register each time.
+#[cfg(feature = "device-test")]
+fn device_test() {
+    use runtime::device::{map_device, unmap_device};
+    check(map_device(1).is_err());
+    for _ in 0..10_000 {
+        let address = require(map_device(0));
+        check(map_device(0).is_err());
+        // SAFETY: Offset 0xfe0 is the PL031 PeriphID0 register inside the mapped page.
+        let id = unsafe { core::ptr::read_volatile((address + 0xfe0) as *const u32) };
+        check(id == 0x31);
+        // SAFETY: Nothing refers to the mapping after this read.
+        require(unsafe { unmap_device(address) });
+        // SAFETY: As above; a second unmap of the same address must be refused.
+        check(unsafe { unmap_device(address) }.is_err());
+    }
+}
+
 /// EL0 root under the Kernel Steward. Supervises Genesis and runs the
 /// distribution cluster fabric (SWIM, sparse mesh, encrypted sessions,
 /// Gateway, Raft, pressure sampling, and scaling).
 fn run_system(parent: LocalAddress, record: &mut [u8]) -> ! {
+    #[cfg(feature = "device-test")]
+    device_test();
     let mut tree = supervise(&[CHILD_GENESIS]);
     let mut cluster = Cluster::new();
     loop {

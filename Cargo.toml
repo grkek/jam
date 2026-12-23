@@ -11,8 +11,7 @@ members = [
     "services/observatory",
     "services/distribution",
     "services/drivers/pl011_console",
-    "services/drivers/virtio_network",
-    "services/drivers/virtio_block"
+    "services/drivers/virtio_network"
 ]
 exclude = [
     "tools/xtask"

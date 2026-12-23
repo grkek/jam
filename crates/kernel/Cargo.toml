@@ -16,7 +16,6 @@ bench = false
 foundation.workspace = true
 pl011_console = { path = "../../services/drivers/pl011_console" }
 virtio_network = { path = "../../services/drivers/virtio_network", optional = true }
-virtio_block = { path = "../../services/drivers/virtio_block" }
 
 [features]
 remote = ["ethernet"]
@@ -26,6 +25,8 @@ ethernet = ["discovery", "dep:virtio_network"]
 console = []
 guard-page-fault-test = []
 raspberry-pi-4 = []
+# Grants the System Steward the QEMU virt RTC for the device-mapping test.
+device-test = []
 stress = []
 residency = ["stress"]
 
